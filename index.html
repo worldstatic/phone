@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0b1220">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>Talk to Major</title>
+<title>Talk to Rook</title>
 <!-- Phone web chat for Major and C 2 (v4.8 stub). Uses the SAME Talk relay as the glasses app
      (POST /ask, GET /poll). No URLs, tokens or secrets ship in this file: the relay URL and the
      device token are typed on the phone and kept only in this browser's localStorage.
@@ -46,14 +46,14 @@
 <body>
 <header>
   <h1 id="title">Talk</h1>
-  <button class="who" data-to="major" type="button">Major</button>
+  <button class="who" data-to="major" type="button">Rook</button>
   <button class="who" data-to="c2" type="button">C 2</button>
   <button class="gear" id="gear" type="button" aria-label="Settings">⚙</button>
 </header>
 <div id="log" aria-live="polite"></div>
 <div id="count"></div>
 <form id="f">
-  <textarea id="t" maxlength="1000" placeholder="Message…" enterkeyhint="send"></textarea>
+  <textarea id="t" maxlength="988" placeholder="Message…" enterkeyhint="send"></textarea>
   <button class="send" id="send">Send</button>
 </form>
 <dialog id="cfg">
@@ -83,7 +83,7 @@
   function cfg() { return load(CFG, { url: "", token: "" }); }
   function base(u) { return String(u || "").trim().replace(/\/+$/, ""); }
   function httpsOk(u) { return /^https:\/\/[^\s\/?#@]+(?:\/[^\s?#]*)?$/i.test(base(u)); }  // token only over https
-  function name(w) { return w === "c2" ? "C 2" : "Major"; }
+  function name(w) { return w === "c2" ? "C 2" : "Rook"; }
 
   function render() {
     var log = $("log"); log.innerHTML = "";
@@ -113,7 +113,7 @@
     try {
       var r = await fetch(base(c.url) + "/ask", { method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": "Bearer " + c.token },
-        body: JSON.stringify({ text: text, to: to }) });
+        body: JSON.stringify({ text: "[via phone] " + text, to: to }) });  // v4.9: tells the routine which device (one continuous conversation)
       if (r.status === 401) throw new Error("The relay didn't accept the device token. Check Settings.");
       if (r.status === 429) throw new Error("Too many messages this minute. Wait a moment and try again.");
       var d = await r.json().catch(function () { return {}; });
@@ -167,7 +167,7 @@
   $("forget").addEventListener("click", function () { localStorage.removeItem(CFG); $("cfg").close(); });
   $("clearChat").addEventListener("click", function () { localStorage.removeItem(LOG); render(); $("cfg").close(); });
   render();
-  if (!cfg().token) add("sys", "Tap ⚙ to enter the relay URL and this phone's device token. This talks to Major, the project lead. Rook (your PC companion) shares memories, daily recaps and docs with Major, so Major knows them here too.");
+  if (!cfg().token) add("sys", "Tap ⚙ to enter the relay URL and this phone's device token. This talks to Rook, your PC companion.");
 })();
 </script>
 </body>
