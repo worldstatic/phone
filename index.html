@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Talk to Major</title>
+<!-- Phone web chat for Major and C 2 (v4.8 stub). Uses the SAME Talk relay as the glasses app
+     (POST /ask, GET /poll). No URLs, tokens or secrets ship in this file: the relay URL and the
+     device token are typed on the phone and kept only in this browser's localStorage.
+     Host it next to the glasses app on https://worldstatic.github.io so the Worker's existing
+     CORS rule (ALLOWED_ORIGIN) already allows it - no Worker change needed. -->
+<style>
+  :root { --bg:#0b1220; --card:#121a2b; --fg:#e8edf5; --muted:#9aa7bd; --major:#22d3ee; --c2:#f5ba24; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  body { display:flex; flex-direction:column; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { display:flex; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid #1d2638; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  .who { border:1px solid #2b3a58; background:transparent; color:var(--fg); border-radius:18px; padding:6px 12px; }
+  .who.on[data-to=major] { background:var(--major); color:#00141a; border-color:var(--major); }
+  .who.on[data-to=c2] { background:var(--c2); color:#1f1400; border-color:var(--c2); }
+  #log { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
+  .msg { max-width:85%; padding:9px 12px; border-radius:14px; white-space:pre-wrap; word-wrap:break-word; }
+  .user { align-self:flex-end; background:#2b3a58; }
+  .buddy { align-self:flex-start; background:var(--card); border-left:3px solid var(--major); }
+  .buddy.c2 { border-left-color:var(--c2); }
+  .sys { align-self:center; color:var(--muted); font-size:13px; }
+  form { display:flex; gap:8px; padding:10px 12px; border-top:1px solid #1d2638; }
+  textarea { flex:1; resize:none; height:46px; max-height:120px; border-radius:12px; border:1px solid #2b3a58;
+    background:var(--card); color:var(--fg); padding:10px; font:inherit; }
+  button.send { border:0; border-radius:12px; padding:0 16px; background:var(--major); color:#00141a; font-weight:600; }
+  button.send:disabled { opacity:.5; }
+  #count { color:var(--muted); font-size:12px; text-align:right; padding:0 14px; min-height:14px; }
+  dialog { background:var(--card); color:var(--fg); border:1px solid #2b3a58; border-radius:14px; width:min(92vw,420px); }
+  dialog label { display:block; margin:10px 0 4px; color:var(--muted); font-size:14px; }
+  dialog input { width:100%; padding:9px; border-radius:8px; border:1px solid #2b3a58; background:var(--bg); color:var(--fg); }
+  .row { display:flex; gap:8px; justify-content:flex-end; margin-top:14px; }
+  .row button { border:1px solid #2b3a58; background:transparent; color:var(--fg); border-radius:8px; padding:7px 12px; }
+  .gear { background:transparent; border:0; color:var(--fg); font-size:20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Talk</h1>
+  <button class="who" data-to="major" type="button">Major</button>
+  <button class="who" data-to="c2" type="button">C 2</button>
+  <button class="gear" id="gear" type="button" aria-label="Settings">⚙</button>
+</header>
+<div id="log" aria-live="polite"></div>
+<div id="count"></div>
+<form id="f">
+  <textarea id="t" maxlength="1000" placeholder="Message…" enterkeyhint="send"></textarea>
+  <button class="send" id="send">Send</button>
+</form>
+<dialog id="cfg">
+  <form method="dialog" id="cfgForm">
+    <strong>Talk relay</strong>
+    <label for="url">Relay URL</label>
+    <input id="url" type="url" inputmode="url" autocomplete="off" placeholder="https://…workers.dev">
+    <label for="tok">Device token (stays on this phone)</label>
+    <input id="tok" type="password" autocomplete="off" placeholder="leave empty to keep the saved one">
+    <div class="row">
+      <button type="button" id="clearChat">Clear this phone's chat</button>
+      <button type="button" id="forget">Forget settings</button>
+      <button value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(function () {
+  "use strict";
+  var CFG = "ws.phone.talk.cfg", LOG = "ws.phone.talk.log", MAX_TEXT = 1000, POLL_MS = 3000,
+      POLL_MAX = 200, MAX_KEEP = 60;
+  var $ = function (id) { return document.getElementById(id); };
+  var to = "major", busy = false;
+
+  function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } }
+  function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  function cfg() { return load(CFG, { url: "", token: "" }); }
+  function base(u) { return String(u || "").trim().replace(/\/+$/, ""); }
+  function httpsOk(u) { return /^https:\/\/[^\s\/?#@]+(?:\/[^\s?#]*)?$/i.test(base(u)); }  // token only over https
+  function name(w) { return w === "c2" ? "C 2" : "Major"; }
+
+  function render() {
+    var log = $("log"); log.innerHTML = "";
+    load(LOG, []).filter(function (m) { return m.to === to || m.role === "sys"; }).forEach(function (m) {
+      var d = document.createElement("div");
+      d.className = "msg " + (m.role === "user" ? "user" : m.role === "sys" ? "sys" : "buddy" + (m.to === "c2" ? " c2" : ""));
+      d.textContent = m.text;
+      log.appendChild(d);
+    });
+    log.scrollTop = log.scrollHeight;
+    document.querySelectorAll(".who").forEach(function (b) { b.classList.toggle("on", b.dataset.to === to); });
+    $("title").textContent = "Talk to " + name(to);
+  }
+  function add(role, text) {
+    var l = load(LOG, []); l.push({ role: role, to: to, text: String(text).slice(0, 4000), ts: Date.now() });
+    save(LOG, l.slice(-MAX_KEEP)); render();
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function send(text) {
+    var c = cfg();
+    if (!base(c.url) || !c.token) { $("cfg").showModal(); return; }
+    if (!httpsOk(c.url)) { add("sys", "The relay URL must start with https:// - check Settings."); return; }
+    busy = true; $("send").disabled = true;
+    add("user", text);
+    add("sys", name(to) + " is thinking… (replies can take a few minutes)");
+    try {
+      var r = await fetch(base(c.url) + "/ask", { method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + c.token },
+        body: JSON.stringify({ text: text, to: to }) });
+      if (r.status === 401) throw new Error("The relay didn't accept the device token. Check Settings.");
+      if (r.status === 429) throw new Error("Too many messages this minute. Wait a moment and try again.");
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok || !d.id) throw new Error("The relay couldn't take the message right now.");
+      for (var i = 0; i < POLL_MAX; i++) {
+        await sleep(i < 3 ? POLL_MS : POLL_MS * (navigator.onLine ? 1 : 3));
+        var p;
+        try { p = await fetch(base(c.url) + "/poll?id=" + encodeURIComponent(d.id),
+          { headers: { "Authorization": "Bearer " + c.token }, cache: "no-store" }); }
+        catch (e) { continue; }                    // offline blip: keep waiting
+        if (p.status === 429) { await sleep(10000); continue; }
+        if (p.status === 404) continue;
+        var j = await p.json().catch(function () { return {}; });
+        if (j.reply) { dropThinking(); add("buddy", j.reply); return; }
+        if (j.status === "error") throw new Error("The relay reported an error.");
+      }
+      throw new Error("No reply yet. Send it again later to check.");
+    } catch (e) {
+      dropThinking(); add("sys", e && e.message ? e.message : "Couldn't reach the relay.");
+    } finally {
+      busy = false; $("send").disabled = false;
+    }
+  }
+  function dropThinking() {
+    var l = load(LOG, []);
+    if (l.length && l[l.length - 1].role === "sys") l.pop();
+    save(LOG, l);
+  }
+
+  $("f").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var t = $("t").value.trim();
+    if (!t || busy) return;
+    $("t").value = ""; count();
+    send(t.slice(0, MAX_TEXT));
+  });
+  $("t").addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("f").requestSubmit(); }
+  });
+  function count() { var n = $("t").value.length; $("count").textContent = n > 800 ? n + " / " + MAX_TEXT : ""; }
+  $("t").addEventListener("input", count);
+  document.querySelectorAll(".who").forEach(function (b) {
+    b.addEventListener("click", function () { to = b.dataset.to; render(); });
+  });
+  $("gear").addEventListener("click", function () { $("url").value = cfg().url; $("tok").value = ""; $("cfg").showModal(); });
+  $("cfgForm").addEventListener("submit", function () {
+    var c = cfg(), u = base($("url").value);
+    if (u && !httpsOk(u)) { $("tok").value = ""; add("sys", "Not saved: the relay URL must start with https://"); return; }
+    c.url = u; if ($("tok").value) c.token = $("tok").value; save(CFG, c); $("tok").value = "";
+  });
+  $("forget").addEventListener("click", function () { localStorage.removeItem(CFG); $("cfg").close(); });
+  $("clearChat").addEventListener("click", function () { localStorage.removeItem(LOG); render(); $("cfg").close(); });
+  render();
+  if (!cfg().token) add("sys", "Tap ⚙ to enter the relay URL and this phone's device token. This talks to Major, the project lead. Rook (your PC companion) shares memories, daily recaps and docs with Major, so Major knows them here too.");
+})();
+</script>
+</body>
+</html>
