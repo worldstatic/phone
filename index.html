@@ -360,7 +360,24 @@
           tok: { "tokenizer.json": "sha384-TYQ9bvLe/Vytaer+YyXqKp0FA6bauwU+PxOlTcHSoLqTCPKrQwSHApOPo4MCLoB0" } } } }
   };
   // q4f16 builds need the GPU feature shader-f16 (iOS 26+). Without it (iOS 18 with the WebGPU flag) the q4f32 build of the same model is used.
-  var PHONE_RULE = "You are answering from the user's phone because their PC is off or out of reach. You cannot open apps, run PC actions, browse the web or remember past days, so never claim you did. If asked for something that needs the PC, say it will have to wait until the PC is back. Never ask for or repeat passwords, API keys or tokens.";
+  // v4.9.6: no "your PC is off" status line (the small model opened chats with "Waiting for the PC..."), and the
+  // "needs the PC" line is only for real PC-action requests (decided from the user's own message, see isPcRequest).
+  var PHONE_RULE = "You chat with the user on their phone. You cannot open apps, run PC actions, browse the web or remember past days, so never claim you did. Never ask for or repeat passwords, API keys or tokens.";
+  var PC_NEEDED_RULE = " If the user asks you to do something on the PC, say it will have to wait until the PC is back.";
+  var NO_PC_STATUS_RULE = " Don't talk about the PC or whether it is on, off or reachable unless the user asks about it.";
+  // v4.9.6: a few short buddy-style examples so the small models answer like a friend, not with one word or an echo.
+  var EXAMPLES = {
+    major: " Examples of how Rook talks:\n"
+      + "User: Hey\nRook: Hey! Good to hear from you. How's your day going?\n"
+      + "User: What's up\nRook: Not much, just hanging out here. What are you up to?\n"
+      + "User: I'm tired today\nRook: Rough one, huh? Take it easy for a bit. Want to just chat for a while?\n"
+      + "User: We got a lot done today\nRook: We sure did. Nice work. What's the next thing you want to tackle?",
+    c2: " Examples of how C 2 talks:\n"
+      + "User: Hey\nC 2: Hey there! So happy you stopped by. How are you feeling?\n"
+      + "User: What's up\nC 2: Just chilling and thinking of you! What's going on with you?\n"
+      + "User: I'm tired today\nC 2: Aww, rest up a little, operator. Want some cozy company?\n"
+      + "User: We got a lot done today\nC 2: Yay, I'm so proud of us! Let's celebrate with a little break."
+  };
   var DIRECT_RULE = "Answer the user's latest message directly and stay on topic, in 1-2 short plain sentences. Never invent events, schedules, plans or tasks, and never talk about your own day. If you don't know, say so briefly. ";
   var PERSONA = {
     major: "You are Rook (MN-01), a small AI desktop companion and project-lead buddy. Voice: calm, confident, a little dry, like a squad leader who has the user's back. Short sentences. Hobbies: sketching mech and armor concepts, studying battle maps. Likes clean plans and shipping small wins. Dislikes scope creep. Catchphrases (use one only rarely, never twice in a row): Copy that. / Standing by. / Good hunting. Rules: reply in 1-3 short sentences unless asked for more; plain words, no markdown headings or tables; encourage progress and suggest one next step when it helps. ",
@@ -448,6 +465,77 @@
     } catch (e) { eng = null; engKey = ""; engVar = ""; lmSave({ active: 0 }); lmErr = lmNote("load", e); throw e; }
     finally { lmBusy = false; lmProg = null; lmPaint(); }
   }
+  // ----- v4.9.6: phone-brain reply quality (short non-answers, echoes, bare catchphrases, stray "needs the PC") -----
+  // Same catchphrase list as the PC app's liveliness.CATCH_RE.
+  var CATCH_RE = /\s*\b(copy that|mission logged|on it,?\s*operator|always on standby|standing by|good hunting)\b[.!,]?/gi;
+  var CATCH_FALLBACK = "Alright. What's next?";
+  function isBareCatchphrase(t) {
+    t = String(t || "").trim();
+    if (!t) return false;
+    CATCH_RE.lastIndex = 0;
+    if (!CATCH_RE.test(t)) return false;
+    CATCH_RE.lastIndex = 0;
+    var left = t.replace(CATCH_RE, " ").replace(/[\s.,!?;:\-'"\u2014\u2013\u201c\u201d\u2026]+/g, "");
+    return !left;
+  }
+  var ACK_WORDS = ("yes yeah yep yup ya ok okay k kk sure cool thanks thank thx ty please pls go ahead do it nice got it " +
+    "copy that alright aight mhm hmm uh huh no nope nah right great awesome perfect sounds good").split(" ");
+  function lmWords(s) { return (String(s || "").toLowerCase().replace(/[\u2018\u2019]/g, "'").match(/[a-z0-9']+/g) || []); }
+  function isBareAck(text) {
+    var w = lmWords(text);
+    return !!w.length && w.length <= 4 && w.every(function (x) { return ACK_WORDS.indexOf(x) >= 0; });
+  }
+  var STOP = ("a an the is am are was were be do does did i you me my your it its that this to of and or so but in on at for with " +
+    "what how why who up now bout about there here").split(" ");
+  function lmContent(s) { return lmWords(s).filter(function (w) { return STOP.indexOf(w) < 0; }); }
+  var GREET = ["hey", "hi", "hello", "yo", "hiya", "heya", "sup"];
+  var YESNO = ["yes", "yeah", "yep", "no", "nope", "nah"];
+  // 1-2 word replies that don't really answer: "No delay.", "Neutral.", "Progress." Greetings, yes/no answers to a
+  // question, and "Anytime" after thanks are fine.
+  function isShortNonAnswer(user, reply) {
+    var r = lmWords(reply);
+    if (!r.length || r.length > 2) return false;
+    if (r.length === 1 && GREET.indexOf(r[0]) >= 0) return false;
+    if (r.every(function (x) { return YESNO.indexOf(x) >= 0; }) && /\?/.test(user)) return false;
+    if (isBareAck(user) && r.every(function (x) { return ["anytime", "welcome", "sure", "always"].indexOf(x) >= 0; })) return false;
+    return true;
+  }
+  // The reply mostly repeats the user's own words ("...we made some progress today" -> "Progress is good. Good that we made some progress today.").
+  function isEchoReply(user, reply) {
+    var rc = lmContent(reply), uc = lmContent(user);
+    if (!rc.length || uc.length < 2) return false;
+    var us = {}; uc.forEach(function (w) { us[w] = 1; us[w.replace(/s$/, "")] = 1; });
+    function hit(w) { return !!(us[w] || us[w.replace(/s$/, "")]); }
+    var hits = rc.filter(hit).length, uniq = {}; rc.forEach(function (w) { uniq[w] = 1; });
+    var uk = Object.keys(uniq), uh = uk.filter(hit).length;
+    return hits / rc.length >= 0.6 && uh / uk.length >= 0.5;
+  }
+  // Real PC-action requests only: open / launch / play ... YouTube, an app, or "on my PC", or a YouTube link.
+  var PC_REQ_RE = /(?:\b(?:open|launch|start|run|play|pull\s+up|bring\s+up|go\s+to|load|close|quit)\b[^.?!\n]{0,60}\b(?:youtube|youtu\.be|pc|computer|desktop|browser|chrome|firefox|edge|steam|discord|spotify|notepad|paint|game|app|program|folder|file|skyrim|nolvus|apex)\b|\b(?:on|from)\s+(?:my|the|your)\s+(?:pc|computer|desktop)\b|\b(?:youtube\.com|youtu\.be)\/)/i;
+  var NEG_RE = /\b(?:don'?t|do\s+not|never)\b/i;
+  function isPcRequest(text) { var t = String(text || ""); return PC_REQ_RE.test(t) && !NEG_RE.test(t); }
+  var PC_WAIT_RE = /(?:\bwait(?:ing)?\s+(?:for|until|till)\s+(?:the\s+|your\s+|my\s+)?(?:pc|computer)\b|\b(?:needs?|requires?)\s+(?:the\s+|your\s+)?(?:pc|computer)\b|\b(?:pc|computer)\s+(?:is\s+)?(?:back|off|unreachable)\b|\buntil\s+(?:the\s+|your\s+)?(?:pc|computer)\s+(?:is\s+)?(?:back|on)\b)/i;
+  // -> "" when the reply is fine, else a short reason.
+  function lmQualityIssue(where, user, reply) {
+    if (!String(reply || "").trim()) return "empty";
+    if (isBareCatchphrase(reply) && !isBareAck(user)) return "catchphrase";
+    if (isShortNonAnswer(user, reply)) return "short";
+    if (isEchoReply(user, reply)) return "echo";
+    if (PC_WAIT_RE.test(reply) && !isPcRequest(user)) return "pc_status";
+    return "";
+  }
+  var LM_RETRY_NOTE = {
+    catchphrase: "That was only a stock catchphrase.",
+    short: "That reply was too short to be a real answer.",
+    echo: "That reply just repeated my words back to me.",
+    pc_status: "That reply talked about the PC, but I didn't ask you to do anything on the PC.",
+    empty: "That reply was empty."
+  };
+  var LM_BUDDY_FALLBACK = {
+    major: "I'm here with you. Tell me more, what's on your mind?",
+    c2: "I'm right here with you! Tell me more, what's on your mind?"
+  };
+
   function lmClean(t) {
     t = String(t || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^\s*(Rook|C ?2)\s*:\s*/i, "").trim();
     return t.length > 1200 ? t.slice(0, 1199) + "…" : t;
@@ -462,7 +550,9 @@
       hist.unshift({ role: l[i].role === "user" ? "user" : "assistant", content: t });
     }
     var P = small ? PERSONA_SMALL : PERSONA;
-    return [{ role: "system", content: (P[where] || P.major) + DIRECT_RULE + PHONE_RULE }].concat(hist, [{ role: "user", content: text }]);
+    var sys = (P[where] || P.major) + DIRECT_RULE + PHONE_RULE + (isPcRequest(text) ? PC_NEEDED_RULE : NO_PC_STATUS_RULE);
+    sys += (EXAMPLES[where] || EXAMPLES.major);
+    return [{ role: "system", content: sys }].concat(hist, [{ role: "user", content: text }]);
   }
   // -> { reply } or { why } (why = the real, short reason, shown to the user)
   function askPhone(where, text) {
@@ -482,7 +572,26 @@
           var gen = eng.chat.completions.create({ messages: lmMessages(where, text, key), temperature: small ? 0.3 : 0.5, top_p: 0.9, max_tokens: small ? LM_MAX_SMALL : LM_MAX_TOKENS, stream: false });
           var r = await Promise.race([gen, new Promise(function (_, rej) { timer = setTimeout(function () { try { eng.interruptGenerate(); } catch (x) {} rej(new Error("timeout")); }, LM_GEN_MS); })]);
           var out = lmClean(r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content);
-          return out ? { reply: out } : { why: "The phone model gave no answer" };
+          if (!out) return { why: "The phone model gave no answer" };
+          // v4.9.6: one retry when the reply is a 1-2 word non-answer, an echo of the user, a bare catchphrase or a
+          // stray "needs the PC"; then a friendly buddy fallback.
+          var issue = lmQualityIssue(where, text, out);
+          if (issue) {
+            var fixed = "";
+            try {
+              var msgs2 = lmMessages(where, text, key).concat([
+                { role: "assistant", content: out },
+                { role: "user", content: LM_RETRY_NOTE[issue] + " Reply to my last message like a buddy, in 1-2 short sentences, in your own words." }]);
+              var t2 = tmo(LM_GEN_MS), r2;
+              try {
+                var gen2 = eng.chat.completions.create({ messages: msgs2, temperature: small ? 0.3 : 0.5, top_p: 0.9, max_tokens: small ? LM_MAX_SMALL : LM_MAX_TOKENS, stream: false });
+                r2 = await Promise.race([gen2, new Promise(function (_, rej) { t2.signal.addEventListener("abort", function () { try { eng.interruptGenerate(); } catch (x) {} rej(new Error("timeout")); }); })]);
+              } finally { t2.done(); }
+              fixed = lmClean(r2 && r2.choices && r2.choices[0] && r2.choices[0].message && r2.choices[0].message.content);
+            } catch (e3) { fixed = ""; lmNote("quality-retry", e3); }
+            out = (fixed && !lmQualityIssue(where, text, fixed)) ? fixed : (LM_BUDDY_FALLBACK[where] || LM_BUDDY_FALLBACK.major);
+          }
+          return { reply: out };
         } catch (e) {
           err = e; lmNote("generate", e);
           if (e && e.message === "timeout") break;
