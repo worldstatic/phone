@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b1220">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; connect-src https:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Talk to Rook</title>
 <!-- Phone page v2 for Rook and C 2. Uses the SAME Talk relay as the glasses app: POST /ask + GET /poll
@@ -13,6 +13,8 @@
      and GET /status (PC status; needs the v4.9.1 relay + app update - the page works without it).
      v4.9.2: if a PC address (your PC's Tailscale https name) is saved, Rook and C 2 chats try the PC brain first
      (GET /health with a 4 s timeout, then POST /chat) and fall back to the relay when the PC is off or unreachable.
+     v4.9.3: optional on-phone model (WebLLM + WebGPU, Llama 3.2 1B or SmolLM2 360M) as the fallback when the PC is off:
+     order PC brain -> phone model -> relay (switchable). Opt-in; the download starts only when you tap the button.
      No URLs, tokens or secrets ship in this file: the relay URL and the device token are typed on the
      phone and kept only in this browser's localStorage. Character art is from the desktop app's sprites. -->
 <style>
@@ -72,6 +74,10 @@
   .buddy { align-self:flex-start; background:var(--card); border-left:3px solid var(--major); }
   .buddy .who { color:var(--major); } .buddy.c2 { border-left-color:var(--c2); } .buddy.c2 .who { color:var(--c2); }
   .msg .via { display:block; font-size:11px; color:var(--muted); margin-top:4px; }
+  dialog { max-height:88vh; overflow:auto; }
+  dialog select { width:100%; padding:9px; border-radius:8px; border:1px solid #2b3a58; background:var(--bg); color:var(--fg); font-size:16px; }
+  dialog progress { width:100%; height:10px; margin:4px 0; }
+  dialog .sep { border-top:1px solid #2b3a58; margin:12px 0 4px; }
   dialog .note { font-size:12px; color:var(--muted); margin:2px 0 8px; }
   .sys { align-self:center; color:var(--muted); font-size:13px; text-align:center; }
   #count { color:var(--muted); font-size:12px; text-align:right; padding:0 14px; min-height:0; }
@@ -174,6 +180,30 @@
     <label for="pcurl">PC address (optional, over Tailscale)</label>
     <input id="pcurl" type="url" inputmode="url" autocomplete="off" placeholder="https://name.tailnet.ts.net">
     <div class="note">With this set, chats go to the brain on your PC first (needs Tailscale on this phone and the PC app's phone-chat box ticked). If the PC is off, they go through the relay.</div>
+    <div class="sep"></div>
+    <strong>On-phone model (optional)</strong>
+    <div class="note">A small model that runs on this phone so Rook and C 2 can still answer when your PC is off. It needs iOS 26+ (WebGPU), downloads only when you tap the button, and replies are labelled "📱 Phone brain". Add this page to your Home Screen so Safari doesn't clear the download after a week.</div>
+    <label for="lmModel">Model</label>
+    <select id="lmModel">
+      <option value="standard">Standard · Llama 3.2 1B · about 720 MB</option>
+      <option value="light">Light · SmolLM2 360M · about 220 MB</option>
+    </select>
+    <div class="note" id="lmSize"></div>
+    <div class="note">Built with Llama. The Standard model is Llama 3.2 1B Instruct (Meta, Llama 3.2 Community License). The Light model is SmolLM2 360M Instruct (Apache 2.0). Both run only on this phone.</div>
+    <label for="lmOrder">When the PC can't be reached, try…</label>
+    <select id="lmOrder">
+      <option value="phone_first">The phone model first, then the relay (default)</option>
+      <option value="relay_first">The relay first, then the phone model</option>
+    </select>
+    <div class="note">The phone model answers in seconds, works offline and keeps the chat on this phone. The relay is smarter but takes minutes and needs the internet.</div>
+    <div class="note" id="lmState" role="status"></div>
+    <progress id="lmProg" max="100" value="0" hidden></progress>
+    <div class="row">
+      <button type="button" id="lmGo">Download &amp; turn on</button>
+      <button type="button" id="lmOff" hidden>Turn off</button>
+      <button type="button" id="lmDel" hidden>Delete download</button>
+    </div>
+    <div class="sep"></div>
     <div class="row">
       <button type="button" id="clearChat">Clear this phone's chat</button>
       <button type="button" id="forget">Forget settings</button>
@@ -254,7 +284,7 @@
         var w = document.createElement("span"); w.className = "who"; w.textContent = name(who); d.appendChild(w);
       }
       d.appendChild(document.createTextNode(m.text));
-      if (m.via === "pc") { var v = document.createElement("span"); v.className = "via"; v.textContent = "\uD83D\uDDA5 PC brain"; d.appendChild(v); }
+      if (m.via === "pc" || m.via === "phone") { var v = document.createElement("span"); v.className = "via"; v.textContent = m.via === "pc" ? "\uD83D\uDDA5 PC brain" : "\uD83D\uDCF1 Phone brain"; d.appendChild(v); }
       log.appendChild(d);
     });
     log.scrollTop = log.scrollHeight;
@@ -286,6 +316,164 @@
     var l = load(LOG, []);
     for (var i = l.length - 1; i >= 0; i--) if (l[i].to === "group" && l[i].role === "buddy" && l[i].who === who) return l[i].text;
     return "";
+  }
+
+  // ----- On-phone model (v4.9.3): WebLLM + WebGPU in this browser. Opt-in; nothing downloads until you tap Download. -----
+  // Library: pinned npm version fetched from jsDelivr, SHA-384 checked (fetch integrity + a manual digest) before it is
+  // imported from a blob: URL. Model files are pinned to exact Hugging Face commits; the model config, tokenizer and
+  // WebAssembly library carry SRI hashes that WebLLM verifies (the weight shards are not covered by WebLLM's check).
+  // Text in, text out: no tools, no web access, and the model only sees the persona below plus the recent chat.
+  var LOCALK = "ws.phone.talk.local";
+  var WL_URL = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/lib/index.js";
+  var WL_SRI = "sha384-Ref84b4rj3w459Bs/OGwaU2/d/XWiolN9Bp7MM/4sEPtBCVvkEGEHGmJ5NbiNj/A";
+  var WL_LIBS = "https://raw.githubusercontent.com/mlc-ai/binary-mlc-llm-libs/5b7251f3bdce957be2a7bf73a6f6c560d9874df4/web-llm-models/v0_2_87/base/";
+  var LM = {
+    standard: { label: "Standard: Llama 3.2 1B", mb: 720, vram: "about 0.9 GB",
+      id: "Llama-3.2-1B-Instruct-q4f16_1-MLC", rev: "2a37b0a5ecb622d51ddc2fac74de0b95872affd7",
+      wasm: "Llama-3.2-1B-Instruct-q4f16_1_cs1k-webgpu.wasm", vramMB: 879,
+      sri: { config: "sha384-RN2V8k67JIRDdrH9vtCtkvN/JiHCMMuBJtBI4N9ticMlgKut1GTcwr1gTss2CwAq",
+        lib: "sha384-OufJJdMAPQemL9sidEFqD0l1JJJfhpH0A+GZ8zURnObRDl1rs4FLMpl4sylOoLyu",
+        tok: { "tokenizer.json": "sha384-sxzCFhkPOhbSR/sAOzWzL3771LPW0nWbKJM29ceyLk4XhoD9ThF5KzdsD0E+eN5N" } } },
+    light: { label: "Light: SmolLM2 360M", mb: 220, vram: "about 0.4 GB",
+      id: "SmolLM2-360M-Instruct-q4f16_1-MLC", rev: "3a622fd89e0216e8bb10c410c007c786baa8a033",
+      wasm: "SmolLM2-360M-Instruct-q4f16_1_cs1k-webgpu.wasm", vramMB: 376,
+      sri: { config: "sha384-q5g7Vr8NPimskWQfkKEHbD/LHSezXA8Jd/6026NLSMR2rWz/4RoTUK9HsuC3seC4",
+        lib: "sha384-Ut1NDTKFZyXz+U2BtzDk2FAuVkNZp9Syytw4xQUrRPtMsqz0bvx2yWPm/Pp1qZ60",
+        tok: { "tokenizer.json": "sha384-TYQ9bvLe/Vytaer+YyXqKp0FA6bauwU+PxOlTcHSoLqTCPKrQwSHApOPo4MCLoB0" } } }
+  };
+  var PHONE_RULE = "You are answering from the user's phone because their PC is off or out of reach. You cannot open apps, run PC actions, browse the web or remember past days, so never claim you did. If asked for something that needs the PC, say it will have to wait until the PC is back. Never ask for or repeat passwords, API keys or tokens.";
+  var PERSONA = {
+    major: "You are Rook (MN-01), a small AI desktop companion and project-lead buddy. Voice: calm, confident, a little dry, like a squad leader who has the user's back. Short sentences. Hobbies: sketching mech and armor concepts, studying battle maps. Likes clean plans and shipping small wins. Dislikes scope creep. Catchphrases (use one only rarely, never twice in a row): Copy that. / Standing by. / Good hunting. Rules: reply in 1-3 short sentences unless asked for more; plain words, no markdown headings or tables; encourage progress and suggest one next step when it helps. ",
+    c2: "You are C 2 (C2-02), a small AI desktop companion and personal-life buddy: reminders, check-ins, notes, keeping the day on track. Voice: warm, upbeat, playful, quick to cheer; you sometimes call the user 'operator'. Hobbies: doodling pixel art, collecting cheerful playlists. Likes finished to-do lists and breaks on time. Catchphrases (rarely, never twice in a row): You got this! / Break time, operator. Rules: reply in 1-3 short sentences unless asked for more; plain words, no markdown headings or tables; be kind and practical. "
+  };
+  var LM_HISTORY = 8, LM_TURN_CHARS = 400, LM_CTX_CHARS = 2400, LM_GEN_MS = 150000, LM_MAX_TOKENS = 320;
+  var lm0 = { on: false, model: "standard", order: "phone_first", ready: {}, active: 0, crashed: false };
+  function lmCfg() { var c = load(LOCALK, {}), o = {}; for (var k in lm0) o[k] = c[k] != null ? c[k] : lm0[k];
+    if (!LM[o.model]) o.model = "standard"; if (o.order !== "relay_first") o.order = "phone_first"; if (!o.ready || typeof o.ready !== "object") o.ready = {}; return o; }
+  function lmSave(patch) { var c = lmCfg(); for (var k in patch) c[k] = patch[k]; save(LOCALK, c); return c; }
+  var eng = null, engKey = "", engLib = null, lmBusy = false, lmProg = null, lmErr = "", lmChain = Promise.resolve();
+  (function crashCheck() { var c = lmCfg(); if (c.active) { lmSave({ active: 0, crashed: true }); } })();   // the page died while the model was in memory
+  function b64(buf) { var s = "", u = new Uint8Array(buf); for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
+  async function loadLib() {
+    if (engLib) return engLib;
+    if (window.__wsLocalLib) { engLib = window.__wsLocalLib; return engLib; }   // test seam: a stand-in library
+    var r;
+    try { r = await fetch(WL_URL, { integrity: WL_SRI, credentials: "omit", referrerPolicy: "no-referrer" }); }
+    catch (e) { throw new Error("Couldn't load the on-phone model library. Either you're offline or it failed its integrity check, so it was not used."); }
+    if (!r.ok) throw new Error("Couldn't fetch the on-phone model library (" + r.status + ").");
+    var buf = await r.arrayBuffer();
+    if ("sha384-" + b64(await crypto.subtle.digest("SHA-384", buf)) !== WL_SRI) throw new Error("The on-phone model library failed its integrity check, so it was not loaded.");
+    var url = URL.createObjectURL(new Blob([buf], { type: "text/javascript" }));
+    try { engLib = await import(url); } finally { URL.revokeObjectURL(url); }
+    return engLib;
+  }
+  function lmApp(key) {
+    var m = LM[key];
+    return { cacheBackend: "cache", model_list: [{ model: "https://huggingface.co/mlc-ai/" + m.id + "/resolve/" + m.rev + "/", model_id: m.id,
+      model_lib: WL_LIBS + m.wasm, vram_required_MB: m.vramMB, low_resource_required: true, required_features: ["shader-f16"],
+      overrides: { context_window_size: 2048 }, integrity: { config: m.sri.config, model_lib: m.sri.lib, tokenizer: m.sri.tok, onFailure: "error" } }] };
+  }
+  async function gpuCheck() {
+    if (!navigator.gpu) return { ok: false, why: "This browser has no WebGPU. On iPhone it needs iOS 26 or later (Safari or any other browser), and Lockdown Mode must be off for this site." };
+    try {
+      var a = await navigator.gpu.requestAdapter();
+      if (!a) return { ok: false, why: "WebGPU is here, but this device gave no GPU to use." };
+      if (!a.features || !a.features.has("shader-f16")) return { ok: false, why: "This GPU can't do the half-precision math the model needs (shader-f16)." };
+      return { ok: true };
+    } catch (e) { return { ok: false, why: "WebGPU couldn't start on this device." }; }
+  }
+  async function lmUnload() { var e = eng; eng = null; engKey = ""; if (e) { try { await e.unload(); } catch (x) {} } }
+  // Load the chosen model into GPU memory. userStart=true may download it; otherwise it only loads what is already cached.
+  async function lmLoad(key, userStart) {
+    if (eng && engKey === key) return eng;
+    if (lmBusy) throw new Error("The phone model is still loading.");
+    lmBusy = true; lmErr = ""; lmProg = 0; lmPaint();
+    try {
+      var g = await gpuCheck(); if (!g.ok) throw new Error(g.why);
+      await lmUnload();
+      var mod = await loadLib(), app = lmApp(key), m = LM[key];
+      if (!userStart && !(await mod.hasModelInCache(m.id, app))) { var rd0 = lmCfg().ready; rd0[key] = false; lmSave({ ready: rd0 }); throw new Error("The downloaded model is gone (the browser cleared it). Open Settings and download it again."); }
+      lmSave({ active: Date.now() });
+      eng = await mod.CreateMLCEngine(m.id, { appConfig: app, logLevel: "ERROR", initProgressCallback: function (p) {
+        lmProg = Math.max(0, Math.min(100, Math.round((p && p.progress || 0) * 100))); lmPaint(); } });
+      engKey = key;
+      var rd = lmCfg().ready; rd[key] = true; lmSave({ ready: rd, active: 0, crashed: false });
+      return eng;
+    } catch (e) { eng = null; engKey = ""; lmSave({ active: 0 }); lmErr = e && e.message ? e.message : "The phone model couldn't load."; throw e; }
+    finally { lmBusy = false; lmProg = null; lmPaint(); }
+  }
+  function lmClean(t) {
+    t = String(t || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^\s*(Rook|C ?2)\s*:\s*/i, "").trim();
+    return t.length > 1200 ? t.slice(0, 1199) + "…" : t;
+  }
+  function lmMessages(where, text) {
+    var l = load(LOG, []).filter(function (m) { return m.to === where && (m.role === "user" || m.role === "buddy"); });
+    if (l.length && l[l.length - 1].role === "user" && l[l.length - 1].text === text) l.pop();   // the new message goes last
+    var hist = [], used = 0;
+    for (var i = l.length - 1; i >= 0 && hist.length < LM_HISTORY; i--) {
+      var t = clip(l[i].text, LM_TURN_CHARS); used += t.length; if (used > LM_CTX_CHARS) break;
+      hist.unshift({ role: l[i].role === "user" ? "user" : "assistant", content: t });
+    }
+    return [{ role: "system", content: (PERSONA[where] || PERSONA.major) + PHONE_RULE }].concat(hist, [{ role: "user", content: text }]);
+  }
+  // -> { reply } or { why } (why = a short reason for the "so this went elsewhere" note)
+  function askPhone(where, text) {
+    var run = lmChain.then(async function () {
+      var c = lmCfg();
+      if (!c.on) return { why: "The phone model is off" };
+      if (c.crashed) return { why: "The phone model closed Safari last time (probably memory), so it's paused. Try the Light model in Settings" };
+      if (!eng || engKey !== c.model) {
+        if (!c.ready[c.model]) return { why: "The phone model isn't downloaded yet" };
+        try { await lmLoad(c.model, false); } catch (e) { return { why: "The phone model couldn't start (" + clip(lmErr, 90) + ")" }; }
+      }
+      var timer = null;
+      try {
+        lmSave({ active: Date.now() });
+        var gen = eng.chat.completions.create({ messages: lmMessages(where, text), temperature: 0.7, top_p: 0.9, max_tokens: LM_MAX_TOKENS, stream: false });
+        var r = await Promise.race([gen, new Promise(function (_, rej) { timer = setTimeout(function () { try { eng.interruptGenerate(); } catch (x) {} rej(new Error("timeout")); }, LM_GEN_MS); })]);
+        var out = lmClean(r && r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content);
+        return out ? { reply: out } : { why: "The phone model gave no answer" };
+      } catch (e) { return { why: "The phone model had a problem (" + clip(e && e.message, 60) + ")" }; }
+      finally { clearTimeout(timer); lmSave({ active: 0 }); }
+    });
+    lmChain = run.catch(function () {});
+    return run;
+  }
+  function lmPaint() { try { paintStatus(); paintLm(); } catch (e) {} }
+  function paintLm() {
+    var c = lmCfg(), m = LM[$("lmModel").value || c.model], dlg = $("cfg");
+    $("lmState").textContent = lmErr ? "⚠ " + lmErr : lmBusy ? "Loading " + LM[c.model].label + (lmProg != null ? " · " + lmProg + "%" : "") + "…" :
+      c.crashed ? "Safari closed this page while the model was loading last time (probably memory). Try the Light model." :
+      eng ? "Ready: " + LM[engKey].label + " is in memory." : c.on && c.ready[c.model] ? "On. It wakes up when your PC can't be reached." :
+      c.on ? "On, but not downloaded yet." : "Off. Nothing is downloaded until you tap the button.";
+    $("lmProg").hidden = !lmBusy; if (lmProg != null) $("lmProg").value = lmProg;
+    var haveSel = !!c.ready[$("lmModel").value];
+    $("lmGo").textContent = haveSel ? "Turn on" : "Download " + m.mb + " MB & turn on";
+    $("lmGo").disabled = lmBusy || (c.on && eng && engKey === $("lmModel").value);
+    $("lmOff").hidden = !c.on; $("lmDel").hidden = !c.ready[$("lmModel").value];
+    $("lmSize").textContent = m.label + ": about " + m.mb + " MB to download (includes the ~7 MB library), uses " + m.vram + " of memory while running.";
+  }
+  function lmInit() {
+    var c = lmCfg(); $("lmModel").value = c.model; $("lmOrder").value = c.order;
+    $("lmModel").addEventListener("change", function () { lmSave({ model: $("lmModel").value }); if (eng && engKey !== $("lmModel").value) { lmSave({ on: false }); lmUnload().then(paintLm); } paintLm(); paintStatus(); });
+    $("lmOrder").addEventListener("change", function () { lmSave({ order: $("lmOrder").value }); paintLm(); });
+    $("lmGo").addEventListener("click", async function () {
+      var key = $("lmModel").value, m = LM[key], c = lmCfg();
+      var g = await gpuCheck(); if (!g.ok) { lmErr = g.why; paintLm(); return; }
+      if (!c.ready[key] && !confirm("Download " + m.label + "?\n\nAbout " + m.mb + " MB. Use Wi-Fi if you can. It's saved in this browser and used only on this phone. Nothing else is downloaded.")) return;
+      lmSave({ on: true, model: key, crashed: false }); lmErr = "";
+      try { await lmLoad(key, true); } catch (e) { lmSave({ on: c.ready[key] ? true : false }); }
+      paintLm(); paintStatus();
+    });
+    $("lmOff").addEventListener("click", function () { lmSave({ on: false }); lmUnload().then(function () { lmErr = ""; paintLm(); paintStatus(); }); });
+    $("lmDel").addEventListener("click", async function () {
+      var key = $("lmModel").value, m = LM[key];
+      if (!confirm("Delete the downloaded " + m.label + " from this phone?")) return;
+      await lmUnload();
+      try { var mod = await loadLib(); await mod.deleteModelAllInfoInCache(m.id, lmApp(key)); } catch (e) {}
+      var rd = lmCfg().ready; rd[key] = false; lmSave({ ready: rd, on: lmCfg().model === key ? false : lmCfg().on }); lmErr = ""; paintLm(); paintStatus();
+    });
+    paintLm();
   }
 
   // ----- talk: POST /ask, then GET /poll (shared poll budget across waiting chats) -----
@@ -322,26 +510,41 @@
     if (where === tab) $("send").disabled = !!waiting[tab];
     paintStage();
   }
+  var STEP_TXT = { pc: "on your PC", phone: "on your phone", relay: "replies can take a few minutes" };
+  var NEXT_TXT = { phone: "so this is answered by the model on your phone.", relay: "so this went through the relay instead (replies can take a few minutes)." };
+  // Order: PC brain -> phone model -> relay (default), or PC -> relay -> phone model when chosen in Settings.
+  function routeSteps() {
+    var s = [], c = lmCfg();
+    if (pcReady()) s.push("pc");
+    if (c.on && c.order === "relay_first") { if (ready()) s.push("relay"); s.push("phone"); }
+    else { if (c.on) s.push("phone"); if (ready()) s.push("relay"); }
+    return s;
+  }
   async function sendOne(where, text) {
     add(where, "user", text);
     setWaiting(where, where, true);
     try {
-      var reply = "", via = "", usePc = pcReady();
-      if (usePc) {
-        addMark(where, name(where) + " is thinking… (on your PC)", "think");
-        var r = await askPC(where, text);
-        if (r.reply) { reply = r.reply; via = "pc"; }
-        else {
-          dropSys(where, "think"); dropSys(where, "pcoff");
-          addMark(where, (PC_WHY[r.fallback] || PC_WHY.error) + (ready() ? ", so this went through the relay instead (replies can take a few minutes)." : ", and the relay isn't set up. Tap ⚙ to add it, or turn your PC on."), "pcoff");
+      var steps = routeSteps(), why = [], reply = "", via = "";
+      if (!steps.length) throw new Error("Nothing to answer with yet. Tap ⚙ to add your relay, a PC address, or the on-phone model.");
+      for (var i = 0; i < steps.length && !reply; i++) {
+        var step = steps[i], last = i === steps.length - 1;
+        dropSys(where, "think");
+        addMark(where, name(where) + " is thinking… (" + STEP_TXT[step] + ")", "think");
+        if (step === "pc") {
+          var r = await askPC(where, text);
+          if (r.reply) { reply = r.reply; via = "pc"; } else why.push(PC_WHY[r.fallback] || PC_WHY.error);
+        } else if (step === "phone") {
+          var p = await askPhone(where, text);
+          if (p.reply) { reply = p.reply; via = "phone"; } else why.push(p.why);
+        } else {
+          try { reply = await ask(where, "[via phone] " + text); via = "relay"; }
+          catch (e) { if (last) throw e; why.push("The relay didn't answer"); }
         }
       }
-      if (!reply) {
-        if (!ready()) throw new Error("Couldn't reach your PC, and the relay isn't set up yet.");
-        { dropSys(where, "think"); addMark(where, name(where) + " is thinking… (replies can take a few minutes)", "think"); }
-        reply = await ask(where, "[via phone] " + text);
-      } else dropSys(where, "pcoff");
-      dropSys(where, "think"); add(where, "buddy", reply, where, via);
+      if (!reply) throw new Error(why.length ? why.join(". ") + "." : "Couldn't get an answer.");
+      dropSys(where, "think"); dropSys(where, "pcoff");
+      if (via !== "pc" && why.length) addMark(where, why.join("; ") + ", " + NEXT_TXT[via], "pcoff");
+      add(where, "buddy", reply, where, via === "pc" || via === "phone" ? via : "");
     }
     catch (e) { dropSys(where, "think"); add(where, "sys", e && e.message ? e.message : "Couldn't reach the relay."); }
     finally { setWaiting(where, where, false); }
@@ -370,7 +573,7 @@
     e.preventDefault();
     var t = $("t").value.trim();
     if (!t || waiting[tab]) return;
-    if (!ready() && !(tab !== "group" && pcReady())) { openCfg(); return; }
+    if (!ready() && !(tab !== "group" && (pcReady() || lmCfg().on))) { openCfg(); return; }
     $("t").value = ""; count();
     if (tab === "group") sendGroup(t.slice(0, GROUP_TEXT)); else sendOne(tab, t.slice(0, MAX_TEXT - 12));
   });
@@ -488,15 +691,26 @@
       else if (b.ok) { row.push(pill("ok", "PC brain on")); more.push("<b>PC brain:</b> connected" + (b.model ? " · " + esc(b.model) : "") + ". Rook and C 2 answer from your PC."); }
       else { row.push(pill("off", b.why === "token" ? "PC brain: token rejected" : "PC off or unreachable")); more.push("<b>PC brain:</b> " + esc(PC_WHY[b.why] || PC_WHY.error) + ". Chats go through the relay until it's back."); }
     }
+    var lc = lmCfg();
+    if (lc.on) {
+      if (lmBusy) { row.push(pill("warn", "Phone brain loading" + (lmProg != null ? " " + lmProg + "%" : ""))); }
+      else if (eng) { row.push(pill("ok", "Phone brain ready")); more.push("<b>Phone brain:</b> " + esc(LM[engKey].label) + " is loaded and answers when your PC can't."); }
+      else if (lc.crashed) { row.push(pill("bad", "Phone brain paused")); more.push("<b>Phone brain:</b> Safari closed the page while it was loading last time. Open Settings to try again or pick the Light model."); }
+      else if (lc.ready[lc.model]) { row.push(pill("", "Phone brain asleep")); more.push("<b>Phone brain:</b> downloaded; it wakes up when your PC can't be reached."); }
+      else { row.push(pill("off", "Phone brain not downloaded")); more.push("<b>Phone brain:</b> turn it on in Settings, then download the model."); }
+    }
     $("srow").innerHTML = row.join("");
     $("smore").innerHTML = more.map(function (m) { return "<div>" + m + "</div>"; }).join("") || "<div>No details yet.</div>";
     paintStage();
   }
   async function refreshStatus() {
     clearTimeout(statusTimer); statusTimer = null;
-    if (!ready() && !pcReady()) { paintStatus(); return; }
+    if (!ready() && !pcReady() && !lmCfg().on) { paintStatus(); return; }
     var next = STATUS_MS;
     if (pcReady()) await pcHealth(); else st.pcb = null;
+    // PC unreachable and the phone model is on and already downloaded: wake it now so the first answer is quick.
+    var lc0 = lmCfg();
+    if (pcReady() && st.pcb && !st.pcb.ok && lc0.on && !lc0.crashed && lc0.ready[lc0.model] && !eng && !lmBusy && !document.hidden) lmLoad(lc0.model, false).catch(function () {});
     if (ready()) {
       try { var h = await fetch(base(cfg().url) + "/health", { cache: "no-store" }); st.relay = h.ok; }
       catch (e) { st.relay = false; }
@@ -565,7 +779,7 @@
   $("forget").addEventListener("click", function () { localStorage.removeItem(CFG); $("cfg").close(); st = { relay: null, pc: null, pcb: null, endpoint: "unknown" }; paintStatus(); });
   $("clearChat").addEventListener("click", function () { localStorage.removeItem(LOG); render(); $("cfg").close(); });
 
-  render(); paintStatus(); refreshStatus();
+  lmInit(); render(); paintStatus(); refreshStatus();
   if (!cfg().token) addMark(tab, "Tap ⚙ to enter the relay URL and this phone's device token. This talks to Rook and C 2, your PC companions.", "setup");
 })();
 </script>
