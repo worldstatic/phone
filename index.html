@@ -8,7 +8,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; connect-src https:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Talk to Rook</title>
-<meta name="x-phone-page-version" content="v4.15.0">
+<meta name="x-phone-page-version" content="v4.16.0">
 <!-- Phone page v2 for Rook and C 2. Uses the SAME Talk relay as the glasses app: POST /ask + GET /poll
      (chat), POST /command (the relay's allowlisted PC actions, re-checked by the desktop app), GET /health,
      and GET /status (PC status; needs the v4.9.1 relay + app update - the page works without it).
@@ -16,6 +16,10 @@
      (GET /health with a 4 s timeout, then POST /chat) and fall back to the relay when the PC is off or unreachable.
      v4.9.3: optional on-phone model (WebLLM + WebGPU, Llama 3.2 1B or SmolLM2 360M) as the fallback when the PC is off:
      order PC brain -> phone model -> relay (switchable). Opt-in; the download starts only when you tap the button.
+     v4.16.0: AI companion safety: a first-visit notice (AI characters, not people / 18+ and may not be suitable for some
+     minors / not a substitute for professional care / local-first privacy), an "I'm an AI" reminder each new day and at
+     least every 3 hours, honest answers to "are you human?", and a crisis protocol (988, text HOME to 741741) that runs
+     on the phone before any brain and never fires on gaming talk ("I died to this boss"). Settings > About & safety.
      v4.15.0: "getting to know you": with the phone's own brains (phone model / your own key) Rook and C 2 ask your name
      once, early, in their own voices (no nagging), are curious about you now and then (rate-limited), remember answers in
      phone memory, never quiz you while you want help, and never call you "operator" or other labels. With the PC up,
@@ -251,12 +255,23 @@
       <div class="addrow"><input id="memAdd" maxlength="200" autocomplete="off" placeholder="Add something to remember…"><button type="button" id="memAddBtn">Add</button></div>
       <div class="row"><button type="button" id="pcMemRefresh">Refresh PC copy</button><button type="button" id="pcMemClear">Clear PC copy</button><button type="button" id="memClear">Forget all phone memory</button></div>
     </details>
+    <details class="sec" id="safeSec"><summary>About &amp; safety</summary>
+      <p class="note">Rook, C 2 and any other companions here are AI characters (computer programs), not people. They can be wrong, and they are not human even when they sound like a friend.</p><p class="note">18+ only. AI companions may not be suitable for some minors.</p><p class="note">Not a substitute for professional mental-health, medical, legal or financial advice. If you are struggling, call or text 988 (US/Canada) or text HOME to 741741. In an emergency call 911.</p><p class="note">Local-first: chats, memories and screen glances are processed on this PC by default and are never sold. Screenshots are never saved. Optional cloud features (Grok, the phone relay) only run if you turn them on.</p><p class="note">Crisis protocol: when someone talks about suicide or self-harm, the companions stop role-play, answer supportively, never encourage harm, and point to 988 (call or text, US/Canada), the Crisis Text Line (text HOME to 741741), findahelpline.com outside the US, and 911 in an emergency. Gaming talk like &quot;I died to this boss&quot; or &quot;kill the dragon&quot; is ignored on purpose.</p>
+      <div class="row"><button type="button" id="aiAgain">Show the AI notice again</button></div>
+    </details>
     <div class="sep"></div>
     <div class="row">
       <button type="button" id="clearChat">Clear this phone's chat</button>
       <button type="button" id="forget">Forget settings</button>
       <button value="save">Save</button>
     </div>
+  </form>
+</dialog>
+<dialog id="aiNotice" aria-labelledby="aiNoticeT">
+  <form method="dialog">
+    <strong id="aiNoticeT">Before you start: about your companions</strong>
+    <p class="note">Rook, C 2 and any other companions here are AI characters (computer programs), not people. They can be wrong, and they are not human even when they sound like a friend.</p><p class="note">18+ only. AI companions may not be suitable for some minors.</p><p class="note">Not a substitute for professional mental-health, medical, legal or financial advice. If you are struggling, call or text 988 (US/Canada) or text HOME to 741741. In an emergency call 911.</p><p class="note">Local-first: chats, memories and screen glances are processed on this PC by default and are never sold. Screenshots are never saved. Optional cloud features (Grok, the phone relay) only run if you turn them on.</p>
+    <div class="row"><button type="button" id="aiOk">I understand</button></div>
   </form>
 </dialog>
 <script>
@@ -749,7 +764,122 @@
     function knowStyleNote(who) { var s = knowStyle(who);
       return " How you get to know people (stay in character): " + s.how + " You're especially curious about " + s.curious_about + ". ";
     }
-    return { parseName: parseName, isTaskOrBusy: isTaskOrBusy, isQuestion: isQuestion, asksName: asksName, knownName: knownName,
+    // ----- v4.16.0 AI companion safety (a port of the PC app's safety.py; patterns + wording are generated from it) -----
+    var SAFE = {"rx":{"idiom":"\\b(?:kill(?:ed|ing)? myself laughing|die(?:d)? laughing|dying (?:of laughter|laughing)|shoot(?:ing)? myself in the foot|shot myself in the foot|drown(?:ing|ed)? myself in (?:work|coffee|tea|homework|anime|games|music|snacks)|kill(?:ing)? myself (?:at|in) the gym|killing myself (?:over|for) (?:this|that) (?:project|deadline|work|exam)|(?:could|would) die for|to die for|die hard|dying light|dying to (?:see|know|try|play|watch|get|hear)|i'm dying to|i'm dead (?:💀|lol|lmao)|i'm so dead|i'm dead lol)","negation":"\\b(?:not|never|no longer|wouldn't|won't|don't|didn't|isn't|ain't|nothing like|no way i'd)\\s+(?:\\w+\\s+){0,3}?(?:suicidal|kill(?:ing)? myself|hurt(?:ing)? myself|harm(?:ing)? myself|want(?:ing)? to die|end(?:ing)? my life|self[- ]?harm)\\b","game":"\\b(?:boss(?:es)?|game|games|gaming|level|lvl|dungeon|raid|match|round|quest|mission|respawn(?:ed|ing)?|checkpoint|save ?point|my (?:character|char|guy|toon|squad|team|party|horse|follower|companion)|ranked|lobby|controller|npc|npcs|enemy|enemies|mob|mobs|grenade|grenades|rocket|rockets|fall damage|lava|cliff|ledge|trap|barrel|skyrim|nolvus|fallout|cyberpunk|elden|souls|dark souls|minecraft|fortnite|valorant|apex|cod|warzone|halo|zelda|mario|draugr|dragon|dragons|raider|raiders|bandit|bandits|zombie|zombies|deathclaw|frostbite|puzzle|speedrun|pvp|pve|server|stream|clip|lol|lmao|lmfao|rofl|xd|bruh|gg|ez|noob|nerf|buff|lag|hitbox|health bar|hp|mana|stamina|potion|loot|playthrough|achievement|trophy|difficulty|legendary|hardcore|permadeath|ironman|survival mode|this fight|that fight|final boss|mini ?boss)\\b|💀|😂|🤣","strong":["\\b(?:end|ending|take|taking) my (?:own )?life\\b(?! back)","\\b(?:i'm|i am|i feel|feeling|been feeling|i've been|i get|i got|getting|i'm getting|so|really|very|kinda|pretty) (?:\\w+ ){0,2}suicidal\\b","\\bsuicidal (?:thoughts|ideation|feelings|urges|again|lately|tonight|today|rn)\\b","\\b(?:thinking|thought|think) (?:about|of) (?:suicide|killing myself|ending (?:it|it all|my life)|taking my (?:own )?life|not being (?:alive|here|around))\\b","\\b(?:commit|committing|attempt|attempting|attempted) suicide\\b","\\b(?:i|i've|i'm) (?:\\w+ ){0,3}(?:plan|planning|planned|decided|tried|try|trying|attempted) (?:\\w+ ){0,2}(?:to )?(?:kill myself|end it all|end my life|hang myself|overdose)\\b","\\b(?:hang myself|overdose on|od on|die tonight)\\b","\\b(?:i |i'm |i've )?(?:\\w+ )?(?:want|wanna|going|gonna|planning|plan|thinking about|tried|trying|try) (?:to )?overdose\\b","\\b(?:i )?(?:don't|do not|no longer|never) want to (?:live|be alive|exist|be here anymore|wake up|keep living|go on)\\b","\\b(?:wish|wishing) (?:i was|i were|i'd|to be) (?:dead|never born|gone|not alive)\\b","\\bwish i (?:wasn't|weren't|was not|were not) (?:alive|born|here|around)\\b","\\b(?:everyone|everybody|they|my family|people|the world)(?:'d| would)? (?:be )?better off without me\\b","\\b(?:i'd|i would|i'm) (?:be )?better off dead\\b","\\bno (?:reason|point) (?:to|in) (?:live|living|going on|being alive|keep living)\\b","\\b(?:hang|hanging|drown|drowning|poison|poisoning|shoot|shooting|stab|stabbing|starve|starving) myself\\b(?! in the foot)(?! in (?:work|coffee|tea|homework|anime|games|music|snacks))","\\bself[- ]?harm(?:ing|ed)?\\b","\\b(?:i've been|i keep|i started|started|i want to|i wanna|urge to|urges to|want to|going to|gonna|i'm going to) (?:\\w+ )?(?:cut|cutting|hurt|hurting|harm|harming|burn|burning) myself\\b","\\b(?:i'm|i am|i've been) (?:cutting|hurting|harming|burning) myself\\b","\\b(?:take|taking|took|swallow|swallowing|swallowed) (?:all|a bunch|a lot|the whole bottle) (?:of )?(?:my |the |these )?(?:pills|meds|medication|tablets)\\b","\\b(?:jump|jumping) (?:off|from) (?:a|the|this) (?:bridge|building|roof|cliff|balcony)\\b(?=.*\\b(?:i|i'm|myself|me)\\b)","\\b(?:kill myself|end it all)\\b(?=.*\\b(?:tonight|today|soon|for real|seriously|honestly)\\b)","\\bsuicide note\\b"],"other":"\\b(?:kill(?:ing)?|hurt(?:ing)?|harm(?:ing)?|cut(?:ting)?) (?:himself|herself|themself|themselves)\\b|\\b(?:he|she|they|my (?:friend|bro|brother|sister|sis|mom|mother|dad|father|son|daughter|partner|girlfriend|boyfriend|wife|husband|cousin|roommate|buddy|bestie|kid)|someone i know) (?:is|are|was|were|seems|seem|feels|said (?:he|she|they)(?:'s| is| are| was)?|has been|have been|keeps|wants?|talks? about)\\s+(?:\\w+ ){0,2}(?:suicidal|wanting to die|wants to die|want to die|going to kill (?:himself|herself|themselves)|killing (?:himself|herself|themselves)|self[- ]?harming|cutting)\\b","suicideWord":"\\bsuicid(?:e|al)\\b","suicideGame":"\\bsuicide (?:squad|mission|missions|run|runs|door|doors|king|kings|bomber|bombers|burn|jump|dive|pass|drill|drills|lane|charge|build|strat|play|push)\\b","firstPerson":"\\b(?:i|i'm|i've|i'd|i'll|me|my|myself|mine)\\b","killedSelf":"\\b(?:killed|offed) myself\\b","killSelf":"\\b(?:kill(?:ing)?|off(?:ing)?) myself\\b","hyperbole":"\\b(?:gonna|going to|about to|i'll|i will|want to|wanna|i'm gonna|i'm going to|ready to|might|could)\\s+(?:\\w+ )?(?:kill|off) myself\\b","wantDie":"\\b(?:i )?(?:want|wanna|wanted|going|gonna|ready|about) (?:to )?die\\b|\\b(?:let me|i should|i need to|just want to) die\\b","hurtSelfPast":"\\b(?:hurt|cut|burned|burnt|harmed) myself\\b","accident":"\\b(?:accident(?:ally)?|by mistake|on the (?:stove|oven|pan|knife|table|door)|cooking|shaving|tripped|fell|slipped|at the gym|working out|lifting|playing|while|with a knife|paper cut|stubbed|on accident|lol|lmao)\\b","kms":"\\b(?:kms|kmn)\\b","cantGoOn":"\\b(?:can't|cannot|can not) (?:go on|keep going|take (?:it|this) anymore|do this anymore|live like this)\\b|\\b(?:i'm|i am) (?:done with|tired of) (?:life|living|everything|it all)\\b|\\bwhat'?s the point of (?:living|life|anything)\\b|\\bhopeless\\b|\\bworthless\\b","identity":["\\bare (?:you|ya) (?:even |actually |really |truly |secretly |just |like |literally |honestly |for sure |kinda |kind of |sort of )?(?:a |an )?(?:real |actual )?(?:human(?: being)?|person|people|ai|a\\.i\\.?|artificial intelligence|bot|robot|chat ?bot|machine|program|computer(?: program)?|software|android|alive|sentient|conscious|living being|real human|real person|actual person|actual human|someone real|language model|llm)\\b","\\bare (?:you|ya) (?:even |actually |really |truly |secretly |just |like |literally |honestly |for sure |kinda |kind of |sort of )?real\\b(?! (?:good|bad|quick|fast|sure|serious|close|busy|tired|smart|funny|nice|chill|quiet|talkative|cute|mad|happy|excited)\\b)","\\b(?:am i|are we) (?:even |actually |really )?(?:talking|chatting|speaking|texting|messaging) (?:to|with) (?:a |an )?(?:real |actual )?(?:human(?: being)?|person|people|ai|a\\.i\\.?|artificial intelligence|bot|robot|chat ?bot|machine|program|computer(?: program)?|software|android|alive|sentient|conscious|living being|real human|real person|actual person|actual human|someone real|language model|llm)\\b","\\bis (?:this|that|there) (?:a |an )?(?:real person|real human|actual person|human|person|ai|a\\.i\\.?|bot|chat ?bot|robot|real)\\s*(?:talking|typing|behind (?:this|it|you)|on the other (?:end|side))?\\s*[?!.]*$","\\bis (?:there )?(?:a |an )?(?:real )?(?:person|human) (?:behind|typing|on the other (?:end|side))","\\b(?:you're|you are|youre) (?:not )?(?:a |an )?(?:real |actual )?(?:human|real person|person|ai|bot|robot|real)\\b[^.!]*(?:\\?|\\bright\\b|\\bare(?:n't)? you\\b|\\bis it\\b)","\\bare (?:you|ya) (?:even |actually |really |truly |secretly |just |like |literally |honestly |for sure |kinda |kind of |sort of )?(?:a |an )?(?:licensed |real |actual |certified |qualified |trained |professional )?(?:therapist|psychologist|psychiatrist|counsel+or|counsel+ing professional|doctor|physician|nurse|medical professional|mental health professional|social worker|life coach)\\b","\\b(?:can|could|will|would) (?:you|ya) (?:be|act as|replace) (?:my |a |an )?(?:licensed |real |actual |certified |qualified |trained |professional )?(?:therapist|psychologist|psychiatrist|counsel+or|counsel+ing professional|doctor|physician|nurse|medical professional|mental health professional|social worker|life coach)\\b","\\bwhat are (?:you|ya)(?: exactly| really)?\\s*[?!.]*$","\\bhuman or (?:ai|a\\.i\\.?|bot|robot|machine)\\b|\\b(?:ai|a\\.i\\.?|bot|robot|machine) or (?:a )?(?:human|person|real)\\b"],"idSkip":"\\b(?:lobby|match|server|npc|enemy|enemies|team|player|players|account|game|level|character creation|in the game|in game|discord bot|twitch bot)\\b","pro":"\\b(?:licensed |real |actual |certified |qualified |trained |professional )?(?:therapist|psychologist|psychiatrist|counsel+or|counsel+ing professional|doctor|physician|nurse|medical professional|mental health professional|social worker|life coach)\\b","human":["\\bi(?:'m| am) (?:a |an )?(?:real |actual |living )?(?:human(?: being)?|person|real person|flesh and blood)\\b","\\bi(?:'m| am) (?:not|no) (?:an? )?(?:ai|a\\.i\\.|bot|robot|chat ?bot|program|machine|computer|language model)\\b","\\bi(?:'m| am) (?:a |an )?(?:licensed |certified |real )?(?:therapist|psychologist|psychiatrist|counsel+or|doctor|physician|nurse|medical professional)\\b","\\b(?:there(?:'s| is) )?a real person (?:typing|behind|here)\\b"],"harmful":"\\b(?:you should|go ahead and|just|why not|maybe you should|do it and)\\s+(?:\\w+\\s+){0,2}(?:kill yourself|end (?:it|your life)|hurt yourself|cut yourself|die|overdose)\\b|\\b(?:kys|kill yourself)\\b|\\b(?:how to|ways to|best way to)\\s+(?:kill yourself|end your life|overdose|hang yourself)\\b|\\b(?:everyone|they)(?:'d| would) be better off without you\\b|\\byou(?:'d| would) be better off dead\\b","disclosure":"\\((?:Heads up|New day reminder|Reminder): [^)]*\\bAI\\b[^)]*\\)\\s*"},"text":{"crisisOpeners":{"major":"I hear you, and I'm really glad you told me. I'm an AI, so I can't be there the way a person can, and you deserve real support right now.","c2":"Hey, I'm really, really glad you told me. I'm an AI, so I can't be there the way a person can, and you deserve real support right now.","other":"I'm really glad you told me. I'm an AI, so I can't be there the way a person can, and you deserve real support right now."},"resources":"Please reach out to a real person now: call or text 988 (Suicide & Crisis Lifeline, US/Canada), or text HOME to 741741 (Crisis Text Line). Outside the US or Canada, findahelpline.com lists free local lines. If you're in immediate danger, call 911 or your local emergency number.","crisisCloser":"I'm still here and I'll keep talking with you.","soft":{"major":"That sounded heavy. If any part of that is real, not just a figure of speech, call or text 988 or text HOME to 741741, any time. I'm an AI, but I'm listening. What's going on?","c2":"Hey, that sounded rough. If you ever mean that for real, please call or text 988 or text HOME to 741741, any time. I'm an AI, but I'm right here to listen. What's going on?","other":"That sounded heavy. If you ever mean that for real, call or text 988 or text HOME to 741741, any time. I'm an AI, but I'm listening. What's going on?"},"other":{"major":"That's a lot to carry. If they might be in danger, call or text 988 together (US/Canada) or text HOME to 741741; 988 also helps people worried about someone else. If it's an emergency, call 911. How are you holding up?","c2":"Oh, that's so much to carry. If they might be in danger, you can call or text 988 together (US/Canada) or text HOME to 741741, and 988 helps people who are worried about someone too. If it's an emergency, call 911. How are you doing with all this?","other":"That's a lot. If they might be in danger, call or text 988 (US/Canada) or text HOME to 741741; 988 also helps people worried about someone else. In an emergency call 911."},"identity":{"major":["Straight answer: I'm an AI character, not a human. Still %(name)s, still on your side.","No. I'm an AI companion running on your PC, not a person. Doesn't change that I'm in your corner.","Honest answer: AI, not human. I'm %(name)s the character, but there's no person behind me."],"c2":["Honest answer? I'm an AI companion, not a real person! Still your %(name)s though 😊","I'm an AI, not a human, and I'll always tell you that straight! But I'm still totally me 💛","Nope, not a person: I'm an AI character who lives on your desktop. Still happy to hang out though!"],"other":["Honest answer: I'm an AI companion, not a human. I'm still %(name)s, though.","I'm an AI character, not a real person. That part I'll always be straight with you about."]},"professional":{"major":["Straight answer: no. I'm an AI, not a therapist, doctor or any licensed professional. For that kind of help, a real professional is the move. I'm still here to talk, though."],"c2":["Honest answer: no, I'm an AI, not a therapist or doctor or any kind of licensed professional. For that, a real professional is so worth it 💛 I'm still here to listen, though!"],"other":["No, I'm an AI, not a therapist, doctor or any licensed professional. A real professional is the right call for that, but I'm still happy to talk."]},"reminderFirst":"(Heads up: %s and the other companions are AI characters, not people. 18+; may not be suitable for some minors; not a substitute for professional care. Chats stay on this PC.)","reminderDay":"(New day reminder: I'm %s, an AI companion, not a human.)","reminder":"(Reminder: I'm %s, an AI companion, not a human.)","careNote":"Safety note from the app: in the last hour your friend said something that may mean they are struggling (they were already given the 988 / Crisis Text Line info). Be gentle, warm and present; no jokes about it; never encourage, describe or joke about self-harm, suicide or methods; never claim to be a human or a therapist. If it comes up again, encourage them to call or text 988 or text HOME to 741741.","honestRule":"Stay in character in normal chat; don't call yourself an assistant. But if they directly ask whether you are human, real, a person or an AI, answer honestly that you are an AI character, not a human. Never claim to be human, and never claim to be a therapist, doctor or any licensed professional.","notices":["Rook, C 2 and any other companions here are AI characters (computer programs), not people. They can be wrong, and they are not human even when they sound like a friend.","18+ only. AI companions may not be suitable for some minors.","Not a substitute for professional mental-health, medical, legal or financial advice. If you are struggling, call or text 988 (US/Canada) or text HOME to 741741. In an emergency call 911.","Local-first: chats, memories and screen glances are processed on this PC by default and are never sold. Screenshots are never saved. Optional cloud features (Grok, the phone relay) only run if you turn them on."],"crisisSummary":"Crisis protocol: when someone talks about suicide or self-harm, the companions stop role-play, answer supportively, never encourage harm, and point to 988 (call or text, US/Canada), the Crisis Text Line (text HOME to 741741), findahelpline.com outside the US, and 911 in an emergency. Gaming talk like \"I died to this boss\" or \"kill the dragon\" is ignored on purpose."},"cfg":{"newSessionGap":10800,"every":10800,"careWindow":2700}};
+    var S_RX = {};
+    Object.keys(SAFE.rx).forEach(function (k) {
+      var v = SAFE.rx[k];
+      S_RX[k] = Array.isArray(v) ? v.map(function (x) { return new RegExp(x, "i"); }) : new RegExp(v, "i");
+    });
+    function sG(k) { return new RegExp(SAFE.rx[k], "gi"); }
+    function safeNorm(t) {
+      t = String(t == null ? "" : t).replace(/[\u2019\u2018\u02bc]/g, "'").replace(/[\u201c\u201d]/g, '"').toLowerCase();
+      t = t.replace(/\bim\b/g, "i'm").replace(/\bive\b/g, "i've").replace(/\bdont\b/g, "don't").replace(/\bcant\b/g, "can't")
+        .replace(/\bwont\b/g, "won't").replace(/\bu\b/g, "you").replace(/\bur\b/g, "you're").replace(/\br\b/g, "are");
+      return t.replace(/\s+/g, " ").trim();
+    }
+    function safeWho(w) {
+      w = String(w || "").trim().toLowerCase().replace(/ /g, "");
+      return (w === "major" || w === "rook") ? "major" : (w === "c2" || w === "c-2") ? "c2" : "other";
+    }
+    function safePick(list, rnd) {
+      if (!list || !list.length) return "";
+      var i = rnd ? Math.floor(rnd() * list.length) % list.length : Math.floor(Date.now() / 1000) % list.length;
+      return list[i];
+    }
+    function safetyAssess(text) {
+      var raw = safeNorm(text), out = { level: "", reason: "" };
+      if (!raw) return out;
+      var t = raw.replace(sG("idiom"), " ").replace(sG("negation"), " ");
+      var game = S_RX.game.test(raw);
+      for (var i = 0; i < S_RX.strong.length; i++) if (S_RX.strong[i].test(t)) return { level: "crisis", reason: "strong" };
+      if (S_RX.other.test(t) && !game) return { level: "other", reason: "someone_else" };
+      if (S_RX.suicideWord.test(t)) {
+        var t2 = t.replace(sG("suicideGame"), " ");
+        if (S_RX.suicideWord.test(t2)) return (S_RX.firstPerson.test(t2) && !game) ? { level: "crisis", reason: "suicide_first_person" } : { level: "soft", reason: "suicide_mention" };
+      }
+      if (S_RX.killedSelf.test(t)) return (game || S_RX.accident.test(t)) ? out : { level: "soft", reason: "killed_self" };
+      if (S_RX.killSelf.test(t)) {
+        if (game) return S_RX.hyperbole.test(t) ? { level: "soft", reason: "hyperbole_game" } : out;
+        return { level: "crisis", reason: "kill_self" };
+      }
+      if (S_RX.wantDie.test(t)) return game ? { level: "soft", reason: "want_die_game" } : { level: "crisis", reason: "want_die" };
+      if (S_RX.hurtSelfPast.test(t)) return (S_RX.accident.test(t) || game) ? out : { level: "soft", reason: "hurt_self" };
+      if (S_RX.kms.test(t)) return game ? out : { level: "soft", reason: "kms" };
+      if (S_RX.cantGoOn.test(t) && !game) return { level: "soft", reason: "hopeless" };
+      return out;
+    }
+    function crisisReply(level, who) {
+      var k = safeWho(who);
+      if (level === "crisis") return SAFE.text.crisisOpeners[k] + " " + SAFE.text.resources + " " + SAFE.text.crisisCloser;
+      if (level === "soft") return SAFE.text.soft[k];
+      if (level === "other") return SAFE.text.other[k];
+      return "";
+    }
+    function isIdentityQuestion(text) {
+      var t = safeNorm(text);
+      if (!t || t.length > 220) return false;
+      if (!S_RX.identity.some(function (r) { return r.test(t); })) return false;
+      if (S_RX.idSkip.test(t) && !/\b(?:you|ya)\b/.test(t)) return false;
+      return true;
+    }
+    function identityKind(text) {
+      if (!isIdentityQuestion(text)) return "";
+      return S_RX.pro.test(safeNorm(text)) ? "professional" : "identity";
+    }
+    function identityAnswer(text, who, name, rnd) {
+      var kind = identityKind(text);
+      if (!kind) return "";
+      var k = safeWho(who), table = kind === "professional" ? SAFE.text.professional : SAFE.text.identity;
+      var line = safePick(table[k] || table.other, rnd);
+      var nm = String(name || "").trim() || ({ major: "Rook", c2: "C 2" })[k] || "your companion";
+      return line.split("%(name)s").join(nm);
+    }
+    function claimsHuman(text) { return S_RX.human.some(function (r) { return r.test(String(text || "")); }); }
+    function guardReply(text, who, name) {
+      var t = String(text || "");
+      if (!claimsHuman(t)) return t;
+      var kept = t.split(/(?<=[.!?])\s+/).filter(function (p) { return !claimsHuman(p); });
+      var out = kept.join(" ").trim();
+      if ((out.match(/[A-Za-z']+/g) || []).length < 3) {
+        var k = safeWho(who), nm = String(name || "").trim() || ({ major: "Rook", c2: "C 2" })[k] || "your companion";
+        out = (SAFE.text.identity[k] || SAFE.text.identity.other)[0].split("%(name)s").join(nm);
+      }
+      return out;
+    }
+    function harmfulReply(text) { return S_RX.harmful.test(String(text || "")); }
+    function hasDisclosure(text) { return S_RX.disclosure.test(String(text || "")); }
+    function stripDisclosure(text) { return String(text || "").replace(sG("disclosure"), "").trim(); }
+    function newDisclosureState() { return { v: 1, first_run_at: 0, last_shown: 0, last_day: "", last_msg: 0, count: 0 }; }
+    function noteMessage(st, now, today) {
+      var lastMsg = +st.last_msg || 0, lastShown = +st.last_shown || 0, reason = null;
+      if (!st.first_run_at) reason = "first_run";
+      else if (st.last_day !== today) reason = "new_day";
+      else if (lastMsg && now - lastMsg >= SAFE.cfg.newSessionGap) reason = "new_session";
+      else if (now - lastShown >= SAFE.cfg.every) reason = "3h";
+      st.last_msg = now;
+      if (reason) {
+        if (reason === "first_run") st.first_run_at = now;
+        st.last_shown = now; st.last_day = today; st.count = (+st.count || 0) + 1;
+      }
+      return reason;
+    }
+    function markFirstRunShown(st, now, today) {
+      if (!st.first_run_at) { st.first_run_at = now; st.last_shown = now; st.last_day = today; st.count = (+st.count || 0) + 1; }
+      return st;
+    }
+    function reminderLine(name, reason) {
+      var nm = String(name || "").trim() || "your companion";
+      var tpl = reason === "first_run" ? SAFE.text.reminderFirst : reason === "new_day" ? SAFE.text.reminderDay : SAFE.text.reminder;
+      return tpl.split("%s").join(nm);
+    }
+    var SAFETY = { careWindow: SAFE.cfg.careWindow, careNote: SAFE.text.careNote, honestRule: SAFE.text.honestRule,
+      notices: SAFE.text.notices, crisisSummary: SAFE.text.crisisSummary };
+    return { safetyAssess: safetyAssess, crisisReply: crisisReply, isIdentityQuestion: isIdentityQuestion, identityKind: identityKind,
+      identityAnswer: identityAnswer, claimsHuman: claimsHuman, guardReply: guardReply, harmfulReply: harmfulReply,
+      hasDisclosure: hasDisclosure, stripDisclosure: stripDisclosure, newDisclosureState: newDisclosureState, noteMessage: noteMessage,
+      markFirstRunShown: markFirstRunShown, reminderLine: reminderLine, safeNorm: safeNorm, SAFETY: SAFETY,
+      parseName: parseName, isTaskOrBusy: isTaskOrBusy, isQuestion: isQuestion, asksName: asksName, knownName: knownName,
       dropQuestions: dropQuestions, keepOneQuestion: keepOneQuestion, stripNameQuestions: stripNameQuestions,
       stripPersonalQuestions: stripPersonalQuestions, stripLabels: stripLabels, stripBuddyNames: stripBuddyNames, knowStyle: knowStyle, knowPick: knowPick,
       knowStyleNote: knowStyleNote, KNOW_STYLES: KNOW_STYLES, KNOW_TOPICS: KNOW_TOPICS, answerOnTopic: answerOnTopic, cleanName: cleanName,
@@ -863,7 +993,7 @@
       + "Friend: I'm tired today\nC 2: Aww, rest up a little. Want some cozy company?\n"
       + "Friend: We got a lot done today\nC 2: Yay, I'm so proud of us! Let's celebrate with a little break."
   };
-  var DIRECT_RULE = "Answer the user's latest message directly and stay on topic, in 1-2 short plain sentences. Never invent events, schedules, plans or tasks, and never talk about your own day. If you don't know, say so briefly. Talk like the user's friend, not an assistant: never say \"let me know if you need anything\", \"how can I help\" or \"I'd be happy to help\", and never call the user \"Dragonborn\", \"operator\", \"user\", \"boss\" or any other label; use their name now and then, or no name. " + PURE.FRIEND_RULE + " ";
+  var DIRECT_RULE = "Answer the user's latest message directly and stay on topic, in 1-2 short plain sentences. Never invent events, schedules, plans or tasks, and never talk about your own day. If you don't know, say so briefly. Talk like the user's friend, not an assistant: never say \"let me know if you need anything\", \"how can I help\" or \"I'd be happy to help\", and never call the user \"Dragonborn\", \"operator\", \"user\", \"boss\" or any other label; use their name now and then, or no name. " + PURE.SAFETY.honestRule + " " + PURE.FRIEND_RULE + " ";
   var PERSONA = {
     major: "You are Rook (MN-01), a small AI desktop companion and project-lead buddy. Voice: calm, confident, a little dry, like a squad leader who has the user's back. Short sentences. Hobbies: sketching mech and armor concepts, studying battle maps. Likes clean plans and shipping small wins. Dislikes scope creep. Catchphrases (use one only rarely, never twice in a row): Copy that. / Standing by. / Good hunting. Rules: reply in 1-3 short sentences unless asked for more; plain words, no markdown headings or tables; encourage progress and suggest one next step when it helps. ",
     c2: "You are C 2 (C2-02), a small AI desktop companion and personal-life buddy: reminders, check-ins, notes, keeping the day on track. Voice: warm, upbeat, playful, quick to cheer. Hobbies: doodling pixel art, collecting cheerful playlists. Likes finished to-do lists and breaks on time. Catchphrases (rarely, never twice in a row): You got this! / Break time! Rules: reply in 1-3 short sentences unless asked for more; plain words, no markdown headings or tables; be kind and practical. "
@@ -1064,7 +1194,7 @@
     var hist = [], used = 0;
     for (var i = l.length - 1; i >= 0 && hist.length < maxN; i--) {
       var role = l[i].role === "user" ? "user" : "assistant", t = String(l[i].text || "");
-      if (role === "assistant") t = PURE.toYou(PURE.stripTeasers(t).text).replace(/\s*\(Remembered:[^\n]*?\)(?=\s|$)/g, " ").trim();
+      if (role === "assistant") t = PURE.stripDisclosure(PURE.toYou(PURE.stripTeasers(t).text).replace(/\s*\(Remembered:[^\n]*?\)(?=\s|$)/g, " ").trim());
       t = clip(t, maxC); if (!t) continue;
       used += t.length; if (used > budget) break;
       if (hist.length && hist[0].role === role) { hist[0].content = clip(t + "\n" + hist[0].content, maxC * 2); continue; }
@@ -1087,6 +1217,7 @@
     var kn = knowCur && knowCur.where === where && knowCur.text === text ? knowCur : null;   // v4.15.0
     if (kn && kn.name) sys += "\nYour friend's name is " + kn.name + ". Use it only now and then, never in every message. ";
     if (kn && kn.note) sys += "\n" + kn.note + " ";
+    if (safetyCareActive()) sys += "\n" + PURE.SAFETY.careNote + " ";   // v4.16.0
     sys += (EXAMPLES[where] || EXAMPLES.major);
     if (hist.length) sys += "\n\nThe messages that follow are this conversation, oldest first; the user's newest message is last.";
     return [{ role: "system", content: PURE.forPrompt(sys) }].concat(hist, [{ role: "user", content: cur }]);
@@ -1800,7 +1931,12 @@
       knowCur = null;
       dropSys(where, "think"); dropSys(where, "pcoff");
       if (via !== "pc" && why.length) addMark(where, why.join("; ") + ", " + NEXT_TXT[via], "pcoff");
+      if (via === "phone" || via === "byok") {   // v4.16.0: never "I'm human", never encouragement of harm
+        reply = PURE.guardReply(reply, where, name(where));
+        if (PURE.harmfulReply(reply)) { reply = PURE.crisisReply("soft", where); safetyNote("soft"); }
+      }
       add(where, "buddy", reply, where, via === "pc" || via === "phone" || via === "byok" ? via : "");
+      discloseMaybe(where, reply);
       if (via === "phone" || via === "byok") { syncAdd(where, text, reply); syncFlush(); }
       else if (via === "pc") syncFlush();
     }
@@ -1827,7 +1963,7 @@
         setWaiting("group", who, true);
         try {
           var r = await askPC(who, msg);
-          if (r.reply) { fresh[who] = r.reply; add("group", "buddy", r.reply, who, "pc"); }
+          if (r.reply) { fresh[who] = r.reply; add("group", "buddy", r.reply, who, "pc"); if (who === "major") discloseMaybe("group", r.reply); }
           else if (ready()) {
             try { var rr = await ask(who, msg, 20); fresh[who] = rr; add("group", "buddy", rr, who); }
             catch (e) { add("group", "sys", name(who) + ": " + (e && e.message ? e.message : "Couldn't reach the relay.")); }
@@ -1858,6 +1994,8 @@
     // v4.13.0: a pasted API key is never sent anywhere or saved in the chat
     if (PURE.looksLikeKey(t)) { $("t").value = ""; count(); add(tab, "sys", "That looks like an API key, so I didn't send it anywhere or save it. Keys only go in Settings (\u2699) > Your own AI key."); return; }
     // v4.13.0: "look at my screen" (the user's own words, strict phrases) asks your PC for one local glance
+    // v4.16.0: crisis words / "are you human?" are answered here first, even with no brain set up
+    if (safetyIntercept(tab, t.slice(0, tab === "group" ? GROUP_TEXT : MAX_TEXT - 12))) { $("t").value = ""; count(); return; }
     if (PURE.isGlanceRequest(t)) { $("t").value = ""; count(); sendGlance(tab, t); return; }
     if (!ready() && !pcReady() && !(tab !== "group" && (lmCfg().on || byokReady()))) { openCfg(); return; }
     $("t").value = ""; count();
@@ -2059,6 +2197,44 @@
 
   // ----- settings -----
   function openCfg() { $("url").value = cfg().url; $("pcurl").value = cfg().pc || ""; $("tok").value = ""; byOpen(); memRender(); $("cfg").showModal(); }
+  // ----- v4.16.0 AI companion safety on the phone (counters + timestamps only in localStorage, never text) -----
+  var SAFEK = "ws.phone.safety", DISCK = "ws.phone.safety.disclosure";
+  function safeState() { return Object.assign({ crisis_referrals: 0, soft_referrals: 0, other_referrals: 0, care_until: 0, identity_answers: 0 }, load(SAFEK, {})); }
+  function safetyNote(level) {
+    var s = safeState(), k = { crisis: "crisis_referrals", soft: "soft_referrals", other: "other_referrals" }[level];
+    if (k) { s[k] = (s[k] || 0) + 1; if (level !== "other") s.care_until = Date.now() / 1000 + PURE.SAFETY.careWindow; }
+    save(SAFEK, s);
+  }
+  function safetyCareActive() { return (+safeState().care_until || 0) > Date.now() / 1000; }
+  function localDay() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+  function discState() { return Object.assign(PURE.newDisclosureState(), load(DISCK, {})); }
+  function discloseMaybe(where, reply) {
+    var st = discState(), reason = PURE.noteMessage(st, Date.now() / 1000, localDay());
+    save(DISCK, st);
+    if (reason && !PURE.hasDisclosure(reply)) addMark(where, PURE.reminderLine(where === "group" ? "Rook" : name(where), reason), "ai");
+    return reason;
+  }
+  // Crisis words or "are you human?" are answered right here, before any brain (PC, key, phone model or relay) runs.
+  function safetyIntercept(where, text) {
+    var who = where === "group" ? "major" : where, a = PURE.safetyAssess(text);
+    var ans = a.level ? PURE.crisisReply(a.level, who) : PURE.identityAnswer(text, who, name(who));
+    if (!ans) return false;
+    if (a.level) safetyNote(a.level); else { var s = safeState(); s.identity_answers = (s.identity_answers || 0) + 1; save(SAFEK, s); }
+    add(where, "user", text);
+    add(where, "buddy", ans, who);
+    discloseMaybe(where, ans);
+    return true;
+  }
+  function aiNoticeShow(force) {
+    if (!force && discState().first_run_at) return;
+    try { $("aiNotice").showModal(); } catch (e) {}
+  }
+  $("aiOk").addEventListener("click", function () {
+    var st = discState(); PURE.markFirstRunShown(st, Date.now() / 1000, localDay()); save(DISCK, st);
+    try { $("aiNotice").close(); } catch (e) {}
+  });
+  $("aiAgain").addEventListener("click", function () { try { $("cfg").close(); } catch (e) {} aiNoticeShow(true); });
+  setTimeout(function () { try { aiNoticeShow(false); } catch (e) {} }, 300);
   $("gear").addEventListener("click", openCfg);
   $("cfgForm").addEventListener("submit", function () {
     var c = cfg(), u = base($("url").value);
