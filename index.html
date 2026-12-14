@@ -166,6 +166,19 @@
   .btchips .chip { min-height:58px; font-size:13px; padding:4px; white-space:normal; }
   .btchips .chip.attack { border-color:#ef4444; } .btchips .chip.shield { border-color:#60a5fa; }
   .btchips .chip.heal { border-color:#34d399; } .btchips .chip.move { border-color:#fbbf24; }
+  #apBox { display:none; position:fixed; left:8px; right:8px; bottom:8px; z-index:9999; background:#0a1020; color:#e6eefc;
+          border:2px solid #ffc233; border-radius:12px; padding:12px; box-shadow:0 4px 18px rgba(0,0,0,.6); }
+  #apBox.show { display:block; }
+  #apBox .t { color:#ffc233; font-weight:bold; margin-bottom:4px; }
+  #apBox .n { opacity:.8; font-size:.9em; }
+  #apBox .row { display:flex; gap:10px; margin-top:10px; }
+  #apBox .row button { flex:1; padding:12px; font-size:1.05em; }
+  #qfPanel { display:none; } #qfPanel.show { display:block; }
+  #qfCanvas { width:100%; max-width:480px; aspect-ratio:3/2; background:#0b1020; border-radius:8px; display:block; margin:6px auto; image-rendering:pixelated; touch-action:none; }
+  .qfrow { display:flex; gap:10px; align-items:center; justify-content:center; flex-wrap:wrap; margin:6px 0; }
+  #qfShot { width:92px; height:92px; border-radius:50%; font-size:1.1em; touch-action:none; position:relative; }
+  #qfShot.charged { box-shadow:0 0 0 5px #7fffd4; }
+  #qfShot.charging { box-shadow:0 0 0 5px #ffe27a; }
 </style>
 </head>
 <body data-tab="major">
@@ -217,6 +230,27 @@
     <button class="qa pca" type="button" data-pca="health_check"><span class="i">🩺</span>Health</button>
   </div>
   <div id="pcaNote" role="status"></div>
+  <div class="head" id="qfHead"><span>Quick fight (new) · controller and small view of the fight on your PC</span></div>
+  <div id="qfPanel">
+    <div class="qfrow">
+      <select id="qfYou" aria-label="Your companion"><option value="major">Rook</option><option value="c2">C 2</option></select>
+      <button class="qa" type="button" id="qfStart">Start quick fight</button>
+      <button class="qa" type="button" id="qfClose">Close</button>
+    </div>
+    <canvas id="qfCanvas" width="240" height="160" aria-label="Small view of the fight"></canvas>
+    <div id="qfStatus" role="status">Tap Start quick fight.</div>
+    <div class="qfrow">
+      <div class="btpad" id="qfPad">
+        <button class="qa bt dpad" type="button" data-qdir="up" aria-label="Move up">&#9650;</button>
+        <button class="qa bt dpad" type="button" data-qdir="left" aria-label="Move left">&#9664;</button>
+        <button class="qa bt dpad" type="button" data-qdir="stop" aria-label="Stop">&#9679;</button>
+        <button class="qa bt dpad" type="button" data-qdir="right" aria-label="Move right">&#9654;</button>
+        <button class="qa bt dpad" type="button" data-qdir="down" aria-label="Move down">&#9660;</button>
+      </div>
+      <button class="qa" type="button" id="qfShot">Shot</button>
+    </div>
+    <div class="n" style="text-align:center;opacity:.8">Tap Shot for a pulse shot. Hold about 1 second, then let go for a surge shot.</div>
+  </div>
   <div class="head" id="btHead"><span>Battle mode · controls for the battle on your PC screen</span></div>
   <div id="btPanel">
     <div class="btrow">
@@ -2533,7 +2567,140 @@
     }, 500);
     setTimeout(function () { if (pcReady()) btSend({ op: "list" }); }, 1500);
   })();
+
+  // ----- v4.26.0 Rook approvals from phone: Allow / Deny for what Major asks Rook to do on the PC (POST /approvals) -----
+  (function apInit() {
+    var box = document.getElementById("apBox"); if (!box) return;
+    var cur = null, busy = false;
+    function apPost(body) {
+      return fetch(pcBase() + "/approvals", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, auth()),
+        body: JSON.stringify(body), cache: "no-store" }).then(function (r) { return r.json().catch(function () { return null; }); })
+        .catch(function () { return null; });
+    }
+    function show(d) {
+      var p = d && d.enabled && Array.isArray(d.pending) && d.pending.length ? d.pending[0] : null;
+      if (!p) { cur = null; box.classList.remove("show"); return; }
+      cur = p.id;
+      document.getElementById("apText").textContent = p.text || ("Major asks to " + p.label + ". Allow it.");
+      document.getElementById("apNote").textContent = (p.note ? "Reason: " + p.note : "") + (p.changes_files ? "  (changes files on your PC)" : "");
+      document.getElementById("apLeft").textContent = "No answer in " + p.left + " s counts as Deny.";
+      box.classList.add("show");
+    }
+    function decide(allow) {
+      if (!cur || busy) return;
+      busy = true;
+      apPost({ op: "decide", id: cur, allow: !!allow }).then(function (d) { busy = false; show(d); });
+    }
+    document.getElementById("apAllow").addEventListener("click", function () { decide(true); });
+    document.getElementById("apDeny").addEventListener("click", function () { decide(false); });
+    setInterval(function () {
+      if (document.hidden || busy || !pcReady()) return;
+      apPost({ op: "list" }).then(show);
+    }, 3000);
+  })();
+
+  // ----- v4.27.0 Quick fight: controller + small view (POST /battle mode quick, GET /battle/state about 10 times a second) -----
+  (function qfInit() {
+    var panel = document.getElementById("qfPanel"); if (!panel) return;
+    var cv = document.getElementById("qfCanvas"), g = cv.getContext("2d");
+    var n = 0, hold = null, holdTimer = null, shotDown = false, keepTimer = null, polling = false, last = null;
+    function next() { n += 1; return n; }
+    function note(t) { document.getElementById("qfStatus").textContent = t; }
+    function post(body) {
+      if (!pcReady()) return Promise.resolve(null);
+      body.mode = "quick";
+      return fetch(pcBase() + "/battle", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, auth()),
+        body: JSON.stringify(body), cache: "no-store" }).then(function (r) { return r.json().catch(function () { return null; }); })
+        .then(function (d) { if (d) show(d); return d; }).catch(function () { note("Couldn't reach your PC."); return null; });
+    }
+    function feed() {
+      if (polling || document.hidden || !pcReady()) return;
+      polling = true;
+      fetch(pcBase() + "/battle/state", { headers: auth(), cache: "no-store" }).then(function (r) { return r.json().catch(function () { return null; }); })
+        .then(function (d) { polling = false; if (d) show(d); }).catch(function () { polling = false; });
+    }
+    function tile(c, r) { return [c * 40, 44 + r * 24]; }
+    function draw(d) {
+      g.fillStyle = "#0b1020"; g.fillRect(0, 0, 240, 160);
+      if (!d || !d.you || d.mode !== "quick") { return; }
+      for (var c = 0; c < 6; c++) for (var r = 0; r < 3; r++) {
+        var p = tile(c, r);
+        g.fillStyle = c < 3 ? ((c + r) % 2 ? "#345a92" : "#2b4a7a") : ((c + r) % 2 ? "#7c3e5e" : "#6a3450");
+        g.fillRect(p[0], p[1], 39, 23);
+      }
+      (d.warnings || []).forEach(function (w) {
+        var p = tile(w.col, w.row);
+        g.strokeStyle = w.late ? "#ffffff" : "#f2d23c"; g.lineWidth = 2; g.strokeRect(p[0] + 1, p[1] + 1, 37, 21);
+        g.beginPath(); for (var k = 4; k < 60; k += 8) { g.moveTo(p[0] + Math.max(0, k - 24), p[1] + Math.min(k, 24)); g.lineTo(p[0] + Math.min(k, 40), p[1] + Math.max(0, k - 40)); } g.stroke();
+      });
+      (d.beams || []).forEach(function (b) { if (d.phase !== "fight") return; g.fillStyle = "#ffffff"; g.fillRect(0, 44 + b.row * 24 + 9, 240, 6); });
+      (d.waves || []).forEach(function (w) { g.strokeStyle = "#9fe8ff"; g.lineWidth = 2; g.beginPath(); g.arc(w.col * 40 + 20, 44 + w.row * 24 + 12, 8, -Math.PI / 2, Math.PI / 2); g.stroke(); });
+      (d.shots || []).forEach(function (s) { g.fillStyle = s.kind === "surge" ? "#7fffd4" : "#fff4a0"; g.fillRect(s.col * 40 - 4, 44 + s.row * 24 + 11, s.kind === "surge" ? 12 : 7, s.kind === "surge" ? 6 : 3); });
+      var u = d.you;
+      if (!(u.invuln && (d.step >> 2) % 2)) {
+        g.fillStyle = u.id === "c2" ? "#ff9ad5" : "#8fb8ff"; g.beginPath(); g.arc(u.col * 40 + 20, 44 + u.row * 24 + 12, 9, 0, Math.PI * 2); g.fill();
+      }
+      if (u.charging) { g.fillStyle = u.charged ? "#7fffd4" : "#ffe27a"; g.beginPath(); g.arc(u.col * 40 + 31, 44 + u.row * 24 + 12, 2 + 4 * u.charge, 0, Math.PI * 2); g.fill(); }
+      g.font = "8px sans-serif"; g.textAlign = "center";
+      (d.enemies || []).forEach(function (e) {
+        if (!e.alive && !e.dying) return;
+        var x = e.col * 40 + 20, y = 44 + e.row * 24 + 12;
+        g.fillStyle = e.flash ? "#ffffff" : (e.kind === "scuttle" ? "#ff8a4a" : "#d0d8ff");
+        g.beginPath(); g.arc(x, y, 9, 0, Math.PI * 2); g.fill();
+        if (e.alive) { g.fillStyle = "#ffffff"; g.fillText(String(e.hp), x, 44 + e.row * 24 + 31); }
+      });
+      g.fillStyle = "#101a30"; g.fillRect(0, 0, 240, 18);
+      g.fillStyle = "#ffffff"; g.textAlign = "left"; g.font = "10px sans-serif"; g.fillText("HP " + u.hp, 4, 12);
+      g.fillStyle = "#4cd964"; g.fillRect(44, 6, 40 * u.hp / u.max_hp, 6);
+      g.textAlign = "center"; g.fillStyle = "#ffc233";
+      if (d.phase === "start") g.fillText("START", 120, 12);
+      if (d.phase === "cleared" || d.phase === "results") g.fillText("CLEARED  rank " + (d.rank || ""), 120, 12);
+      if (d.phase === "lost") g.fillText("DEFEATED", 120, 12);
+      if (d.paused) g.fillText("Paused", 120, 156);
+    }
+    function show(d) {
+      if (!d) return;
+      if (d.mode !== "quick") { if (last && last.running) { panel.classList.remove("show"); last = null; } return; }
+      if (!d.running) { if (d.error && d.error !== "no quick fight running") note(d.error); return; }
+      last = d; panel.classList.add("show"); draw(d);
+      var alive = (d.enemies || []).filter(function (e) { return e.alive; }).length;
+      note((d.you_name || "You") + " HP " + d.you.hp + " · viruses left " + alive + " · " + Math.round(d.time) + " s");
+      var b = document.getElementById("qfShot");
+      b.className = "qa" + (d.you.charged ? " charged" : d.you.charging ? " charging" : "");
+    }
+    function shotStart(e) { e.preventDefault(); if (shotDown) return; shotDown = true; post({ op: "shot", phase: "down", n: next() });
+      clearInterval(keepTimer); keepTimer = setInterval(function () { if (shotDown) post({ op: "shot", phase: "down", n: n }); }, 400); }
+    function shotEnd(cancel) { if (!shotDown) return; shotDown = false; clearInterval(keepTimer); post({ op: "shot", phase: cancel ? "cancel" : "up", n: next() });
+      if (navigator.vibrate && document.getElementById("qfShot").className.indexOf("charged") >= 0) { try { navigator.vibrate(40); } catch (e) {} } }
+    var sb = document.getElementById("qfShot");
+    sb.addEventListener("pointerdown", shotStart);
+    sb.addEventListener("pointerup", function () { shotEnd(false); });
+    sb.addEventListener("pointercancel", function () { shotEnd(true); });
+    sb.addEventListener("pointerleave", function () { shotEnd(false); });
+    sb.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    document.querySelectorAll("#qfPad [data-qdir]").forEach(function (b) {
+      var dir = b.getAttribute("data-qdir");
+      function end() { if (!hold) return; hold = null; clearInterval(holdTimer); post({ op: "move", dir: "stop", n: next() }); }
+      b.addEventListener("pointerdown", function (e) { e.preventDefault(); if (dir === "stop") { end(); return; }
+        hold = dir; post({ op: "move", dir: dir, n: next() }); clearInterval(holdTimer);
+        holdTimer = setInterval(function () { if (hold) post({ op: "move", dir: hold, n: next() }); }, 200); });
+      b.addEventListener("pointerup", function () { if (dir !== "stop") end(); });
+      b.addEventListener("pointercancel", end);
+      b.addEventListener("pointerleave", function () { if (hold === dir) end(); });
+      b.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    });
+    document.getElementById("qfStart").addEventListener("click", function () { panel.classList.add("show"); post({ op: "start", you: document.getElementById("qfYou").value, foe: "viruses" }); });
+    document.getElementById("qfClose").addEventListener("click", function () { post({ op: "close" }).then(function () { panel.classList.remove("show"); }); });
+    setInterval(feed, 100);
+  })();
 })();
 </script>
+  <div id="apBox" role="alertdialog" aria-live="polite">
+    <div class="t">Major asks</div>
+    <div id="apText"></div>
+    <div class="n" id="apNote"></div>
+    <div class="n" id="apLeft"></div>
+    <div class="row"><button class="qa" type="button" id="apAllow">Allow</button><button class="qa" type="button" id="apDeny">Deny</button></div>
+  </div>
 </body>
 </html>
