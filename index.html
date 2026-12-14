@@ -8,7 +8,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline'; connect-src https:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Talk to Rook</title>
-<meta name="x-phone-page-version" content="v4.21.0">
+<meta name="x-phone-page-version" content="v4.25.0">
 <!-- Phone page v2 for Rook and C 2. Uses the SAME Talk relay as the glasses app: POST /ask + GET /poll
      (chat), POST /command (the relay's allowlisted PC actions, re-checked by the desktop app), GET /health,
      and GET /status (PC status; needs the v4.9.1 relay + app update - the page works without it).
@@ -113,6 +113,7 @@
   /* quick actions */
   #acts { display:none; padding:8px 12px 4px; border-top:1px solid var(--line); background:#0e1626; }
   #acts.open { display:block; }
+  #acts.open { max-height:72vh; max-height:72dvh; overflow-y:auto; -webkit-overflow-scrolling:touch; }  /* v4.25.0: battle controls fit on small phones */
   #acts .head { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); margin-bottom:6px; }
   #acts .head span { flex:1; }
   .seg { display:inline-flex; border:1px solid #2b3a58; border-radius:9px; overflow:hidden; }
@@ -150,6 +151,21 @@
   .addrow { display:flex; gap:6px; margin-top:8px; align-items:center; } .addrow input { flex:1; }
   dialog label.chk { display:flex; gap:8px; align-items:center; color:var(--fg); } dialog label.chk input { width:auto; }
   #memList { max-height:40vh; overflow:auto; }
+  #btPanel { margin:6px 10px 10px; padding:8px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  .btrow { display:flex; gap:6px; align-items:center; margin:4px 0; flex-wrap:wrap; }
+  .btrow select { flex:1; min-width:90px; background:#0b1220; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px; }
+  #btStatus { color:var(--muted); font-size:14px; margin:4px 0; }
+  .btpad { display:grid; grid-template-columns:repeat(3, 72px); grid-template-rows:repeat(3, 64px); gap:6px; justify-content:center; margin:8px 0; touch-action:none; }
+  .btpad [data-dir="up"] { grid-column:2; grid-row:1; }
+  .btpad [data-dir="left"] { grid-column:1; grid-row:2; }
+  .btpad [data-dir="stop"] { grid-column:2; grid-row:2; }
+  .btpad [data-dir="right"] { grid-column:3; grid-row:2; }
+  .btpad [data-dir="down"] { grid-column:2; grid-row:3; }
+  .btpad .dpad { font-size:24px; min-height:60px; }
+  .btchips { display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; margin:6px 0; }
+  .btchips .chip { min-height:58px; font-size:13px; padding:4px; white-space:normal; }
+  .btchips .chip.attack { border-color:#ef4444; } .btchips .chip.shield { border-color:#60a5fa; }
+  .btchips .chip.heal { border-color:#34d399; } .btchips .chip.move { border-color:#fbbf24; }
 </style>
 </head>
 <body data-tab="major">
@@ -201,6 +217,34 @@
     <button class="qa pca" type="button" data-pca="health_check"><span class="i">🩺</span>Health</button>
   </div>
   <div id="pcaNote" role="status"></div>
+  <div class="head" id="btHead"><span>Battle mode · controls for the battle on your PC screen</span></div>
+  <div id="btPanel">
+    <div class="btrow">
+      <select id="btYou" aria-label="You control"></select>
+      <span>vs</span>
+      <select id="btFoe" aria-label="Opponent"></select>
+      <button class="qa bt" type="button" id="btStart">Start</button>
+    </div>
+    <div id="btStatus" role="status">Tap Start, or open Battle mode on the PC.</div>
+    <div class="btpad" id="btPad">
+      <button class="qa bt dpad" type="button" data-dir="up" aria-label="Move up">▲</button>
+      <button class="qa bt dpad" type="button" data-dir="left" aria-label="Move left">◀</button>
+      <button class="qa bt dpad" type="button" data-dir="stop" aria-label="Stop">●</button>
+      <button class="qa bt dpad" type="button" data-dir="right" aria-label="Move right">▶</button>
+      <button class="qa bt dpad" type="button" data-dir="down" aria-label="Move down">▼</button>
+    </div>
+    <div class="btchips" id="btChips">
+      <button class="qa bt chip" type="button" data-slot="0">1</button>
+      <button class="qa bt chip" type="button" data-slot="1">2</button>
+      <button class="qa bt chip" type="button" data-slot="2">3</button>
+      <button class="qa bt chip" type="button" data-slot="3">4</button>
+      <button class="qa bt chip" type="button" data-slot="4">5</button>
+    </div>
+    <div class="btrow">
+      <button class="qa bt" type="button" id="btRematch">Rematch</button>
+      <button class="qa bt" type="button" id="btClose">Close battle</button>
+    </div>
+  </div>
   <div class="head" id="readHead"><span>Read my PC screen · text only, nothing saved</span></div>
   <div class="grid" id="readGrid">
     <button class="qa rdb" type="button" data-rd="read my screen"><span class="i">📖</span>Read my screen</button>
@@ -2413,6 +2457,82 @@
 
   lmInit(); byInit(); memInit(); memMaybeRecap(); render(); paintStatus(); refreshStatus();
   if (!cfg().token) addMark(tab, "Tap ⚙ to enter the relay URL and this phone's device token. This talks to Rook and C 2, your PC companions.", "setup");
+
+  // ----- v4.25.0 Battle mode: d-pad + chip buttons straight to your PC (POST /battle, device token) -----
+  var BT = { hold: null, holdTimer: null, poll: null, lastRtt: 0 };
+  function btSend(body) {
+    if (!pcReady()) return Promise.resolve(null);
+    var t0 = performance.now();
+    return fetch(pcBase() + "/battle", { method: "POST", headers: Object.assign({ "Content-Type": "application/json" }, auth()),
+      body: JSON.stringify(body), cache: "no-store" }).then(function (r) { return r.json().catch(function () { return { ok: false, error: "http " + r.status }; }); })
+      .then(function (d) { BT.lastRtt = Math.round(performance.now() - t0); btShow(d); return d; })
+      .catch(function () { btNote("Couldn't reach your PC."); return null; });
+  }
+  function btNote(s) { var el = document.getElementById("btStatus"); if (el) el.textContent = s; }
+  function btShow(d) {
+    if (!d) return;
+    if (d.fighters) {
+      ["btYou", "btFoe"].forEach(function (id, k) {
+        var s = document.getElementById(id); if (!s || s.options.length) return;
+        d.fighters.forEach(function (f) { var o = document.createElement("option"); o.value = f.id; o.textContent = f.name; s.appendChild(o); });
+        if (k === 1 && s.options.length > 1) s.selectedIndex = 1;
+      });
+      if (d.blocked) btNote("Battle mode isn't available: " + d.blocked);
+    }
+    if (d.error && !d.running) { if (d.error !== "no battle running") btNote(d.error); return; }
+    if (!d.running || !d.you) return;
+    var chips = document.querySelectorAll("#btChips .chip");
+    (d.chips || []).forEach(function (c, i) {
+      if (!chips[i]) return;
+      chips[i].textContent = (i + 1) + " " + c.name;
+      chips[i].className = "qa bt chip " + c.kind;
+    });
+    var s;
+    if (d.over) s = (d.winner === "draw" ? "Draw" : (d.winner === d.you.id ? d.you_name + " wins" : d.foe_name + " wins")) + ". " + (d.result_line || "");
+    else if (d.paused) s = d.pause_reason || "Paused";
+    else s = d.you_name + " HP " + d.you.hp + " · stamina " + d.you.stamina + "   |   " + d.foe_name + " HP " + d.foe.hp;
+    btNote(s + "  (" + BT.lastRtt + " ms)");
+  }
+  function btHoldStart(dir) {
+    BT.hold = dir;
+    btSend({ op: "move", dir: dir });
+    clearInterval(BT.holdTimer);
+    BT.holdTimer = setInterval(function () { if (BT.hold) btSend({ op: "move", dir: BT.hold }); }, 200);
+  }
+  function btHoldEnd() {
+    if (!BT.hold) return;
+    BT.hold = null;
+    clearInterval(BT.holdTimer);
+    btSend({ op: "move", dir: "stop" });
+  }
+  (function btInit() {
+    var pad = document.getElementById("btPad"); if (!pad) return;
+    pad.querySelectorAll("[data-dir]").forEach(function (b) {
+      var dir = b.getAttribute("data-dir");
+      b.addEventListener("pointerdown", function (e) { e.preventDefault(); if (dir === "stop") { btHoldEnd(); } else { btHoldStart(dir); } });
+      b.addEventListener("pointerup", function () { if (dir !== "stop") btHoldEnd(); });
+      b.addEventListener("pointercancel", function () { btHoldEnd(); });
+      b.addEventListener("pointerleave", function () { if (BT.hold === dir) btHoldEnd(); });
+      b.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    });
+    document.querySelectorAll("#btChips .chip").forEach(function (b) {
+      b.addEventListener("pointerdown", function (e) { e.preventDefault(); btSend({ op: "chip", slot: Number(b.getAttribute("data-slot")) }); });
+    });
+    document.getElementById("btStart").addEventListener("click", function () {
+      btSend({ op: "list" }).then(function () {
+        return btSend({ op: "start", you: document.getElementById("btYou").value || "major", foe: document.getElementById("btFoe").value || "c2" });
+      });
+    });
+    document.getElementById("btRematch").addEventListener("click", function () { btSend({ op: "rematch" }); });
+    document.getElementById("btClose").addEventListener("click", function () { btSend({ op: "close" }); });
+    document.getElementById("btHead").addEventListener("click", function () { btSend({ op: "list" }); });
+    BT.poll = setInterval(function () {
+      if (document.hidden || BT.hold || !pcReady()) return;
+      var p = document.getElementById("btPanel");
+      if (p && p.offsetParent !== null) btSend({ op: "state" });
+    }, 500);
+    setTimeout(function () { if (pcReady()) btSend({ op: "list" }); }, 1500);
+  })();
 })();
 </script>
 </body>
