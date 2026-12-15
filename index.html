@@ -124,6 +124,8 @@
     display:flex; flex-direction:column; align-items:center; gap:2px; min-height:58px; }
   .qa .i { font-size:20px; line-height:1.1; }
   .qa:active { transform:scale(.96); }
+  .playfight { display:block; margin:8px 12px; padding:12px; text-align:center; text-decoration:none; font-weight:700; color:#bff; background:linear-gradient(90deg,#14304a,#3a1f4a); border:1px solid #3cc; border-radius:12px; }
+  .playfight small { font-weight:400; opacity:.75; }
   .qa:disabled { opacity:.45; }
   #pcaHead { margin-top:10px; }
   #pcaNote { font-size:12px; color:var(--muted); margin:4px 0 2px; }
@@ -200,6 +202,7 @@
   <div class="char c2" id="ch-c2"><span class="tag" id="tag-c2"></span><img alt="" id="img-c2"><span class="zz">z z</span><div class="shadow"></div></div>
 </div>
 <div id="log" aria-live="polite"></div>
+<a class="playfight" href="fight/" aria-label="Play pixel fight (opens the web game, best in landscape)">🎮 Play pixel fight <small>on this phone</small></a>
 <div id="count"></div>
 <div id="acts" aria-label="PC actions">
   <div class="head"><span>PC actions · run on your PC within ~10 s</span>

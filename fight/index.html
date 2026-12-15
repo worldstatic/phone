@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#05060f">
+<link rel="icon" href="data:,"><title>Quick fight (pixel)</title>
+<style>
+html,body{margin:0;height:100%;background:#05060f;color:#9ff;font-family:-apple-system,system-ui,sans-serif;overflow:hidden;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:none;-webkit-tap-highlight-color:transparent}
+#canvas{position:absolute;display:block;outline:none;image-rendering:pixelated;touch-action:none}
+#status{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;font-size:15px;letter-spacing:.05em}
+#bar{width:min(60vw,320px);height:8px;border:1px solid #3cc;border-radius:2px}#bar i{display:block;height:100%;width:0;background:#3cc}
+#touch{display:none}
+.touch #touch{display:block}
+.b{position:absolute;display:flex;align-items:center;justify-content:center;background:rgba(10,30,50,.45);border:2px solid rgba(80,230,230,.55);color:rgba(190,255,255,.9);font-weight:700;border-radius:10px;touch-action:none;box-sizing:border-box}
+.b.on{background:rgba(80,230,230,.5)}
+#shoot{border-radius:50%;border-color:rgba(255,120,200,.7);color:#ffd0ea;font-size:15px;letter-spacing:.06em}
+#shoot.on{background:rgba(255,100,190,.5)}
+.sm{width:44px;height:36px;font-size:15px;text-decoration:none}
+#rotate{display:none;position:absolute;inset:0;background:#05060f;z-index:9;align-items:center;justify-content:center;flex-direction:column;gap:10px;font-size:18px;text-align:center;padding:20px}
+#rotate b{font-size:40px}
+body.portrait.touch #rotate{display:flex}
+</style></head>
+<body>
+<canvas id="canvas" tabindex="0">Canvas not supported.</canvas>
+<div id="status"><div id="msg">Loading fight...</div><div id="bar"><i></i></div></div>
+<div id="touch">
+ <a class="b sm" id="back" href="../">&#8592;</a><div class="b sm" id="pause">II</div><div class="b sm" id="restart">&#8635;</div>
+ <div class="b" data-k="up">&#9650;</div><div class="b" data-k="left">&#9664;</div><div class="b" data-k="right">&#9654;</div><div class="b" data-k="down">&#9660;</div>
+ <div class="b" id="shoot">SHOOT</div>
+</div>
+<div id="rotate"><b>&#8635;</b>Rotate your phone sideways<br><small>Quick fight plays in landscape</small></div>
+<script src="index.js"></script>
+<script>
+const cv=document.getElementById('canvas'),$=id=>document.getElementById(id);
+const touch=matchMedia('(pointer:coarse)').matches||('ontouchstart' in window)||navigator.maxTouchPoints>0;
+if(touch)document.body.classList.add('touch');
+function send(p,n){if(window.qfInput)window.qfInput(p,n);}
+const want={w:'',h:''};
+function layout(){
+ const W=innerWidth,H=innerHeight;document.body.classList.toggle('portrait',H>W);
+ const panel=touch?Math.max(90,Math.min(150,W*.2)):0;
+ let cw=Math.min(W-panel*1.5,H*16/9),ch=cw*9/16;if(ch>H){ch=H;cw=H*16/9;}
+ cw=Math.floor(cw);ch=Math.floor(ch);
+ want.w=cw+'px';want.h=ch+'px';Object.assign(cv.style,{width:want.w,height:want.h,left:Math.floor((W-cw)/2)+'px',top:Math.floor((H-ch)/2)+'px'});
+ if(!touch)return;
+ const bs=Math.floor(Math.min(panel/3.05,(H-70)/3.4)),m=8,by=H-m-bs*3-6;
+ const pos=(el,x,y,w,h)=>Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+ const k=n=>document.querySelector('[data-k='+n+']');
+ pos(k('up'),m+bs,by,bs,bs);pos(k('left'),m,by+bs,bs,bs);pos(k('right'),m+bs*2,by+bs,bs,bs);pos(k('down'),m+bs,by+bs*2,bs,bs);
+ const sd=Math.floor(Math.min(panel*.8,bs*2.2));
+ pos($('shoot'),W-m-sd-6,H-m-sd-bs*.6,sd,sd);
+ pos($('back'),6,6,44,36);pos($('pause'),56,6,44,36);pos($('restart'),W-50,6,44,36);
+}
+new MutationObserver(()=>{if(cv.style.width!==want.w||cv.style.height!==want.h)layout();}).observe(cv,{attributes:true,attributeFilter:['style']});
+addEventListener('resize',layout);addEventListener('orientationchange',()=>setTimeout(layout,150));layout();
+// hold buttons: pointerdown -> down, up/cancel -> up (multi-touch safe, one pointer per button)
+function hold(el,name){const ids=new Set();
+ el.addEventListener('pointerdown',e=>{e.preventDefault();el.setPointerCapture(e.pointerId);if(!ids.size){el.classList.add('on');send('down',name);}ids.add(e.pointerId);});
+ const up=e=>{if(!ids.delete(e.pointerId))return;if(!ids.size){el.classList.remove('on');send('up',name);}};
+ el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);el.addEventListener('lostpointercapture',up);}
+document.querySelectorAll('[data-k]').forEach(el=>hold(el,el.dataset.k));hold($('shoot'),'shoot');
+function tap(el,name){el.addEventListener('pointerdown',e=>{e.preventDefault();send('down',name);});}
+tap($('pause'),'pause');tap($('restart'),'restart_force');
+// tap a chip card on the canvas chip bar (cards at x=12+i*52, w=46 of 320; bar from y=152 of 180); tap elsewhere = rematch when finished
+cv.addEventListener('pointerdown',e=>{e.preventDefault();cv.focus();if(!touch&&e.pointerType==='mouse'&&false)return;
+ const r=cv.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*320,y=(e.clientY-r.top)/r.height*180;
+ if(y>=150){const i=Math.floor((x-8)/52);if(i>=0&&i<5)send('down','chip'+(i+1));}else send('down','tap');});
+document.addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
+document.addEventListener('gesturestart',e=>e.preventDefault());
+document.addEventListener('contextmenu',e=>e.preventDefault());
+const GODOT_CONFIG={"args":[],"canvasResizePolicy":1,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":177056,"index.wasm":35376909},"focusCanvas":true,"gdextensionLibs":[]};const engine=new Engine(GODOT_CONFIG);
+const miss=Engine.getMissingFeatures({threads:false});
+if(miss.length){$('msg').textContent='This browser cannot run the fight: '+miss.join(', ');$('bar').style.display='none';}
+else engine.startGame({onProgress:(c,t)=>{if(t>0)$('bar').firstChild.style.width=(c/t*100)+'%';}}).then(()=>{$('status').style.display='none';cv.focus();}).catch(e=>{$('msg').textContent='Could not start: '+e;});
+</script></body></html>
+
